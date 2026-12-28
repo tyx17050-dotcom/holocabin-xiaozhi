@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <title>全息舱 × 小智 · 交互原型</title>
 <meta name="theme-color" content="#070b18">
-<meta name="description" content="全息舱 × 小智 AI 交互原型：全身 3D 形象、15 款神经网络语音包、放歌舞台与实时伴奏、口型随说话与歌词同步。">
+<meta name="description" content="全息舱 × 小智 AI 交互原型：全身 3D 形象、15 款神经网络语音包、放歌舞台与实时伴奏、口型随说话与歌词同步；内置 21 首 CC 授权流行曲目 + 本机选歌。">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" type="image/png" href="icons/icon-192.png">
 <link rel="apple-touch-icon" href="icons/icon-180.png">
@@ -28,7 +28,7 @@
     </div>
     <div class="topbar-right">
       <span class="conn-chip" id="connChip"><i></i><span id="connText">本地演示模式</span></span>
-      <span class="ver">v1.9 · prototype</span>
+      <span class="ver">v2.0 · prototype</span>
     </div>
   </header>
 
@@ -163,11 +163,15 @@
           <span class="eq-dot" aria-hidden="true"></span>
           <div>
             <div class="track-title" id="trackTitle">舱内歌单 · 待播放</div>
-            <div class="track-sub" id="trackSub">小智 · 全息舱原创词</div>
+            <div class="track-sub" id="trackSub">点右下角「歌单」选歌 · 或说「放首歌」</div>
           </div>
         </div>
         <div class="wave" id="wave" aria-hidden="true"></div>
         <div class="track-time" id="trackTime">00:00</div>
+        <button type="button" class="dock-pl" id="plBtn" title="打开歌单：内置流行曲库 + 本机歌曲（也可把 mp3 拖进页面）">
+          <svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><path d="M4 6h11M4 12h11M4 18h7M19 4v10.2a2.8 2.8 0 1 1-2-2.7V6.5l-2 .5V5l4-1Z" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          <span>歌单</span><em id="plBtnCount">21</em>
+        </button>
       </div>
     </section>
 
@@ -218,16 +222,16 @@
         </div>
       </div>
 
-      <!-- 音量（v1.9）：人声 / 伴奏分开调，自动记住 -->
+      <!-- 音量（v1.9 人声 / 伴奏分开，v2.0 伴奏滑杆同时管曲库 / 本机歌曲） -->
       <div class="mix-row" aria-label="音量调节">
-        <label class="mix-item" for="voiceVol" title="小智说话 / 唱歌 / 试听的响度">
+        <label class="mix-item" for="voiceVol" title="小智说话 / 试听的响度（不影响放歌的音量）">
           <span class="mix-k">人声</span>
           <input type="range" id="voiceVol" min="0" max="100" step="1" value="100" aria-label="人声音量">
           <b id="voiceVolTxt">100</b>
         </label>
-        <label class="mix-item" for="musicVol" title="放歌时伴奏的响度（WebAudio 实时合成，离线可用）">
-          <span class="mix-k">伴奏</span>
-          <input type="range" id="musicVol" min="0" max="100" step="1" value="50" aria-label="伴奏音量">
+        <label class="mix-item" for="musicVol" title="放歌的响度：原创伴奏、曲库歌曲、本机歌曲共用这一根滑杆">
+          <span class="mix-k">音乐</span>
+          <input type="range" id="musicVol" min="0" max="100" step="1" value="50" aria-label="音乐音量">
           <b id="musicVolTxt">50</b>
         </label>
       </div>
@@ -237,6 +241,8 @@
       <div class="quick-row" id="quickRow">
         <button class="chip" data-say="你好小智">你好小智</button>
         <button class="chip" data-say="放首歌">放首歌</button>
+        <button class="chip" data-say="来首流行歌">来首流行歌</button>
+        <button class="chip" data-say="打开歌单">打开歌单</button>
         <button class="chip" data-say="再来一遍">再来一遍</button>
         <button class="chip" data-say="换成极光场景">极光场景</button>
         <button class="chip" data-say="换成樱云场景">樱云场景</button>
@@ -271,7 +277,7 @@
         <button class="send-btn" type="submit">发送</button>
       </form>
 
-      <div class="panel-foot" id="panelFoot">提示：点「试听」播放当前语音包样音（离线可用）；回复的播报与文字跟着语音包和情绪走，与试听共用同一条人声处理链。说「放首歌」进入放歌舞台——右手持麦演唱、左手递歌，<b>伴奏由浏览器实时合成</b>（3 首各一套编曲，离线可用），口型按歌词逐字开合；「人声 / 伴奏」滑杆可分别调音量。还能说「再来一遍」「上一首」「大声点」「我喜欢月夜」「1 分钟后提醒我喝水」；场景、亮度、音量、播报开关都会记住。若状态行显示「引擎未启动」，回复会退化为系统语音——运行 <code>bridge/server.py</code> 后几秒自动连上。手机 / 电脑浏览器可「添加到主屏幕」离线打开。</div>
+      <div class="panel-foot" id="panelFoot">提示：点「试听」播放当前语音包样音（离线可用）；回复的播报与文字跟着语音包和情绪走，与试听共用同一条人声处理链。说「放首歌」「来首流行歌」进入放歌舞台——右手持麦演唱、左手递歌，口型按节拍或歌词逐字开合；点舞台右下角「歌单」可以挑歌：<b>内置 21 首 CC 授权流行曲目</b>（人声流行 / 合成器流行 / 轻快器乐 / 放松器乐，可搜索、点选即播），也能「从本机选歌」或把 mp3 直接拖进页面（只在本机播放、不上传）。「人声 / 音乐」滑杆分别调说话与放歌音量。还能说「上一首」「下一首」「暂停」「继续」「我喜欢《Dirtbag》」「老样子」「1 分钟后提醒我喝水」；场景、亮度、音量、播报开关都会记住。若状态行显示「引擎未启动」，回复会退化为系统语音——运行 <code>bridge/server.py</code> 后几秒自动连上。手机 / 电脑浏览器可「添加到主屏幕」离线打开。</div>
     </aside>
   </main>
 </div>
@@ -329,6 +335,41 @@
       <div class="modal-actions">
         <button type="button" class="ghost-btn" id="avatarCancel">取消</button>
         <button type="button" class="send-btn" id="avatarApply">应用形象</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ============ 歌单弹窗（v2.0：内置流行曲库 + 本机歌曲） ============ -->
+<div class="modal-mask hidden" id="playlistModal" role="dialog" aria-modal="true" aria-labelledby="playlistTitle">
+  <div class="modal pl-modal">
+    <div class="modal-head">
+      <div>
+        <h3 id="playlistTitle">舱内歌单 · 选歌</h3>
+        <p>内置 21 首 CC 授权流行曲目（CC BY / CC0，可离线播放）；也可以从本机选歌或把 mp3 拖进页面——本机文件只在你自己的浏览器里播放，不会上传</p>
+      </div>
+      <button type="button" class="modal-x" data-pl-close aria-label="关闭">✕</button>
+    </div>
+    <div class="modal-body pl-body">
+      <div class="pl-tools">
+        <label class="pl-search" for="plSearch">
+          <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M10.5 4a6.5 6.5 0 1 0 3.9 11.7l4.4 4.4 1.4-1.4-4.4-4.4A6.5 6.5 0 0 0 10.5 4Zm0 2a4.5 4.5 0 1 1 0 9 4.5 4.5 0 0 1 0-9Z" fill="currentColor"/></svg>
+          <input id="plSearch" type="search" placeholder="搜索歌名、歌手、分类…" autocomplete="off" spellcheck="false" aria-label="搜索歌曲">
+        </label>
+        <label class="pl-local" for="localFile" title="从这台设备选择 mp3 / m4a / wav / ogg / flac（可多选）；只在本机播放，不会上传">
+          <input type="file" id="localFile" accept="audio/*,.mp3,.m4a,.wav,.ogg,.oga,.flac,.aac,.opus" multiple hidden>
+          <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M12 4v10m0 0 4-4m-4 4-4-4M5 19h14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          <span>从本机选歌</span>
+        </label>
+      </div>
+      <div class="pl-chips" id="plChips" role="tablist" aria-label="按分类筛选"></div>
+      <div class="pl-list" id="plList" role="list" aria-label="歌曲列表"></div>
+    </div>
+    <div class="modal-foot">
+      <span class="modal-hint">共 <b id="plCount">21</b> 首 · 点歌即播，舞台 / 口型 / 音乐滑杆通用 · 也可以说「来首流行歌」</span>
+      <div class="modal-actions">
+        <a class="ghost-btn pl-lic" href="tracks/MUSIC-LICENSES.md" target="_blank" rel="noopener">授权清单</a>
+        <button type="button" class="send-btn pl-done" data-pl-close>完成</button>
       </div>
     </div>
   </div>
