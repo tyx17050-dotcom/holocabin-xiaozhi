@@ -21,7 +21,9 @@ python bridge/gen_voices.py xiaobei yue   # 只重生成指定 id
 
 ## MCP stdio 服务
 
-`mcp_stdio.py` 是零第三方依赖的 MCP 工具服务：宿主通过 stdio 拉起它，`tools/list` 返回 `mcp_tools.json` 里的 12 个 `cabin.*` 工具，`tools/call` 转成 `POST /tool`。
+`mcp_stdio.py` 是零第三方依赖的 MCP 工具服务：宿主通过 stdio 拉起它，`tools/list` 返回 `mcp_tools.json` 里的 17 个 `cabin.*` 工具，`tools/call` 转成 `POST /tool`。
+
+> v1.9 起工具清单新增 `cabin.music.prev`、`cabin.set_volume`（`voice` / `music` 各 0–100）、`cabin.save_fav`、`cabin.memo.add`、`cabin.memo.clear`；渲染端 `TOOL_IMPL` 已实现，`/tool` 直接转发即可。注意：**v1.9 的新语音指令（大声点 / 上一首 / 再来一遍 / 我喜欢… / 老样子 / 提醒我到点播报）目前只写在原型页面的本地演示大脑 `mockThink` 里**；桥接模式下的自然语言由 `server.py` 的 `DemoBrain` 或你接的 LLM 决定，LLM 路径可用上述新工具，`DemoBrain` 规则本身未同步这些口语说法（要体验请用「本地演示」模式，或让 LLM 调工具）。
 
 ```json
 {

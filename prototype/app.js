@@ -8,6 +8,13 @@
    v1.8：播报去 AI 味——回复默认整句一次合成(与试听样音同一条合成路，不再多段拼接)、
          试听与播报共用同一条 WebAudio 人声处理链(EQ + 轻压缩 + 轻混响)、
          修正「探测未完成就掉进系统语音」的竞态、引擎未启动时明确提示原因与启动方式
+   v1.9：① 放歌时带真实伴奏——WebAudio 离线实时合成(3 首各一套：梦幻八音盒 / 合成波 / 暖钢琴 lo-fi)，
+            一拍 0.85s、一句歌词正好一小节 3.4s，跟口型 / 舞台同一时钟；暂停/停止立即静音
+         ② 音量：人声 / 伴奏两条滑杆 + 记忆(场景、亮度、播报开关、音量、接入方式都存本机)
+         ③ 说话也带元音口型：播报时用频谱重心估「展唇 / 圆唇」，和唱歌共用 setMouth(amp, wide)
+         ④ 舞台加料：台下观众荧光棒、句尾点头换气、灯柱跟音节重音、彩带、角色专属舞台动作
+         ⑤ 新指令：大声点/小声点、伴奏大小、上一首、再来一遍、我喜欢…/老样子、记一下/提醒我到点播报
+         ⑥ PWA：manifest + Service Worker，可添加到主屏幕离线打开（GitHub Pages 可直接访问）
    ============================================================ */
 (() => {
 'use strict';
@@ -310,6 +317,10 @@ const inputEl = $('#input');
 const composer = $('#composer');
 const micBtn = $('#micBtn');
 const ttsChk = $('#ttsChk');
+const voiceVolEl = $('#voiceVol');
+const musicVolEl = $('#musicVol');
+const voiceVolTxt = $('#voiceVolTxt');
+const musicVolTxt = $('#musicVolTxt');
 const demoBtn = $('#demoBtn');
 const quickRow = $('#quickRow');
 const sendBtn = composer.querySelector('.send-btn');
@@ -346,9 +357,25 @@ const state = {
   userName: localStorage.getItem('holo_user_name') || '',
   voice: 'xiaozhi',
   avatar: 'robot',
+  voiceVol: 100,         // 人声 / 试听响度 0..100（v1.9，持久化到 holo_voice_vol）
+  musicVol: 50,          // 伴奏响度 0..100（v1.9，持久化到 holo_music_vol）
   face: FACE.neutral,
   mouthOverride: 0,
   mouthOverrideAt: 0,
+};
+
+/* ---------------- 本机偏好存储（v1.9：设置全部记住） ---------------- */
+const PREF = {
+  get(k, d) {
+    try { const v = localStorage.getItem('holo_' + k); return v == null ? d : v; } catch (e) { return d; }
+  },
+  set(k, v) {
+    try { localStorage.setItem('holo_' + k, String(v)); } catch (e) { /* 隐私模式忽略 */ }
+  },
+  num(k, d, a, b) {
+    const n = Number(this.get(k, d));
+    return isFinite(n) ? clamp(n, a, b) : d;
+  },
 };
 
 /* ---------------- 基础 UI ---------------- */
@@ -399,6 +426,7 @@ function setScene(id, silent) {
   const sc = SCENES[id];
   if (A3D) A3D.setTheme(sc.color, sc.color2);
   if (!A3D && state.avatar === 'photo' && typeof renderPhotoHead === 'function') renderPhotoHead();
+  if (!silent) PREF.set('scene', id);
   if (!silent && !state.musicActive) toast('舱内场景 → ' + sc.name);
 }
 
@@ -407,6 +435,7 @@ function setBrightness(v, silent) {
   state.brightness = val;
   stage.style.filter = 'brightness(' + (val / 100) + ')';
   brightMeta.textContent = String(val);
+  if (!silent) PREF.set('brightness', val);
   if (!silent && val <= 35) toast('已经比较暗了，看不太清可以让我「亮一点」');
 }
 
@@ -495,6 +524,7 @@ function startTrack(idx) {
   state.lyricIdx = -2;          // 强制刷新
   state.sleepPending = false;
   buildLyricSchedule(state.trackIdx);   // 预热这一首的逐字口型时间表
+  musicRestart();                       // 伴奏换歌：停掉上一首，从 0 重排
   document.body.classList.add('music-on');
   document.body.classList.remove('music-paused');
   const t = TRACKS[state.trackIdx];
@@ -540,6 +570,11 @@ function resumeMusic() {
 function nextTrack() {
   if (!state.musicActive) { startTrack(0); return; }
   startTrack(state.trackIdx + 1);
+}
+
+function prevTrack() {
+  if (!state.musicActive) { startTrack(TRACKS.length - 1); return; }
+  startTrack(state.trackIdx - 1);
 }
 
 function updateTrackTime() {
@@ -602,7 +637,7 @@ const VOWEL_TABLE = (() => {
 })();
 const LYRIC_SCHED = {};   // trackIdx -> [{ t0, t1, amp, wide }]
 const SYLLABLE_RE = /[\u3400-\u9fffA-Za-z0-9]/;
-const LYRIC_BEAT = 0.94;  // 与 avatar3d.js 的舞台节拍一致
+const LYRIC_BEAT = 0.85;  // 一拍 0.85s：4 拍 = 一句歌词（3.4s）= 伴奏一小节；与 avatar3d.js 的舞台节拍一致
 
 function hash01(str, seed) {
   let h = (seed || 0) * 2654435761 + 2166136261;
@@ -668,6 +703,437 @@ function singEnvelope(mt) {
   return { amp: clamp(cur.a * (0.24 + 0.76 * env) * (0.5 + 0.5 * edge), 0, 1), wide: cur.w };
 }
 
+/* ============================================================
+   v1.9 伴奏引擎：WebAudio 离线实时合成（零素材、零外链、无版权问题）
+   - 3 首歌各一套编曲：玻璃海=梦幻八音盒 / 星屑电车=合成波 / 凌晨四点的风=暖钢琴 lo-fi
+   - 步进 0.425s（八分音符），一小节 8 步 = 3.4s = 一句歌词 = 4 拍（0.85s/拍）
+   - 跟歌词共用 musicNow() 时钟：暂停 / 说话 / 停止 → 立即静音，回来从原进度续上
+   - 伴奏音量走 state.musicVol（与 state.voiceVol 分开）
+   ============================================================ */
+const MUSIC_STEP = LYRIC_BEAT / 2;   // 0.425s
+const MUSIC_BAR = LYRIC_BEAT * 4;    // 3.4s = 一句歌词
+const MUSIC = {
+  ctx: null, master: null, wet: null, analyser: null, comp: null,
+  noise: null, live: [], timer: 0, running: false,
+  anchor: null, anchorCtx: 0, anchorMt: 0, nextStep: 0,
+  timeBuf: null, level: 0,
+};
+
+function mtof(m) { return 440 * Math.pow(2, (m - 69) / 12); }
+
+/* 3 首歌的编曲：和弦（4 个音，MIDI）/ 根音 / 4 小节循环（每小节 = 一句歌词） */
+const MUSIC_SONGS = [
+  { // 《玻璃海》 梦幻八音盒 · F 大调
+    style: 'dream',
+    chords: [[53, 57, 60, 64], [48, 55, 59, 64], [50, 57, 60, 65], [46, 53, 57, 62]],
+    roots: [41, 36, 38, 34],
+  },
+  { // 《星屑电车》 合成波 · E 小调
+    style: 'synth',
+    chords: [[52, 59, 64, 67], [48, 55, 60, 64], [43, 55, 59, 62], [50, 57, 62, 66]],
+    roots: [40, 36, 31, 38],
+  },
+  { // 《凌晨四点的风》 暖钢琴 lo-fi · D 小调
+    style: 'lofi',
+    chords: [[50, 57, 60, 65], [43, 50, 53, 59], [48, 52, 55, 59], [45, 52, 55, 60]],
+    roots: [38, 31, 36, 33],
+  },
+];
+
+function mPluckEnv(ctx, when, peak, a, decay) {
+  const g = ctx.createGain();
+  const at = Math.max(0.002, a || 0.004), dc = Math.max(0.02, decay || 0.2);
+  g.gain.setValueAtTime(0.0001, when);
+  g.gain.linearRampToValueAtTime(Math.max(0.0002, peak), when + at);
+  g.gain.exponentialRampToValueAtTime(0.0001, when + at + dc);
+  return g;
+}
+function mPadEnv(ctx, when, peak, attack, sus, hold, release) {
+  const g = ctx.createGain();
+  g.gain.setValueAtTime(0.0001, when);
+  g.gain.linearRampToValueAtTime(Math.max(0.0002, peak), when + Math.max(0.01, attack));
+  g.gain.setTargetAtTime(Math.max(0.0002, peak * sus), when + Math.max(0.01, attack), 0.3);
+  g.gain.setTargetAtTime(0.0001, when + Math.max(0.05, hold), Math.max(0.02, release / 3));
+  return g;
+}
+
+/* 单音：type/freq/vol/env(pluck|pad)/decay|hold/lp/wet/end */
+function mTone(ctx, when, o) {
+  if (!MUSIC.master) return;
+  const osc = ctx.createOscillator();
+  osc.type = o.type || 'sine';
+  if (Array.isArray(o.freq)) {
+    osc.frequency.setValueAtTime(o.freq[0], when);
+    osc.frequency.exponentialRampToValueAtTime(Math.max(20, o.freq[1]), when + (o.glide || 0.09));
+  } else {
+    osc.frequency.setValueAtTime(o.freq, when);
+  }
+  if (o.detune) osc.detune.setValueAtTime(o.detune, when);
+  let node = osc;
+  if (o.lp) {
+    const f = ctx.createBiquadFilter();
+    f.type = 'lowpass'; f.Q.value = o.q || 0.5;
+    f.frequency.setValueAtTime(o.lp, when);
+    if (o.lpEnd) f.frequency.exponentialRampToValueAtTime(Math.max(60, o.lpEnd), o.end || when + 0.25);
+    osc.connect(f); node = f;
+  }
+  const g = (o.env === 'pad')
+    ? mPadEnv(ctx, when, o.vol || 0.05, o.attack || 0.5, o.sus == null ? 0.55 : o.sus, o.hold || 2.5, o.release || 0.6)
+    : mPluckEnv(ctx, when, o.vol || 0.05, o.attack || 0.005, o.decay || 0.2);
+  node.connect(g);
+  g.connect(MUSIC.master);
+  if (o.wet) g.connect(MUSIC.wet);
+  osc.start(when);
+  osc.stop(o.end || when + 1);
+  MUSIC.live.push(osc);
+  osc.onended = () => {
+    try { osc.disconnect(); } catch (e) { /* ignore */ }
+    const i = MUSIC.live.indexOf(osc);
+    if (i >= 0) MUSIC.live.splice(i, 1);
+  };
+}
+
+/* 噪声打击/沙锤/黑胶底噪 */
+function mNoise(ctx, when, o) {
+  if (!MUSIC.master) return;
+  if (!MUSIC.noise) {
+    const len = Math.floor(ctx.sampleRate * 0.6);
+    const b = ctx.createBuffer(1, len, ctx.sampleRate);
+    const d = b.getChannelData(0);
+    for (let i = 0; i < len; i++) d[i] = Math.random() * 2 - 1;
+    MUSIC.noise = b;
+  }
+  const decay = o.decay || 0.05;
+  const src = ctx.createBufferSource();
+  src.buffer = MUSIC.noise;
+  const f = ctx.createBiquadFilter();
+  f.type = o.type || 'highpass';
+  f.frequency.setValueAtTime(o.freq || 6000, when);
+  f.Q.value = o.q || 0.7;
+  const g = mPluckEnv(ctx, when, o.vol || 0.05, o.attack || 0.002, decay);
+  src.connect(f); f.connect(g); g.connect(MUSIC.master);
+  if (o.wet) g.connect(MUSIC.wet);
+  src.start(when, 0);
+  src.stop(when + decay + 0.08);
+  MUSIC.live.push(src);
+  src.onended = () => {
+    try { src.disconnect(); } catch (e) { /* ignore */ }
+    const i = MUSIC.live.indexOf(src);
+    if (i >= 0) MUSIC.live.splice(i, 1);
+  };
+}
+
+function musicInit(ctx) {
+  const master = ctx.createGain();
+  master.gain.value = 1;
+  const comp = ctx.createDynamicsCompressor();
+  comp.threshold.value = -18; comp.knee.value = 18; comp.ratio.value = 3;
+  comp.attack.value = 0.01; comp.release.value = 0.22;
+  const analyser = ctx.createAnalyser();
+  analyser.fftSize = 512;
+  master.connect(comp); comp.connect(analyser); analyser.connect(ctx.destination);
+  /* 小混响：给八音盒 / 钢琴 / pad 一点空间感 */
+  const wetIn = ctx.createGain();
+  wetIn.gain.value = 0.6;
+  const conv = ctx.createConvolver();
+  const len = Math.max(512, Math.floor(ctx.sampleRate * 1.6));
+  const ir = ctx.createBuffer(2, len, ctx.sampleRate);
+  for (let ch = 0; ch < 2; ch++) {
+    const d = ir.getChannelData(ch);
+    for (let i = 0; i < len; i++) {
+      const tt = i / ctx.sampleRate;
+      d[i] = tt < 0.02 ? 0 : (Math.random() * 2 - 1) * Math.exp(-tt * 3.4) * 0.5;
+    }
+  }
+  conv.buffer = ir;
+  wetIn.connect(conv); conv.connect(master);
+  MUSIC.ctx = ctx; MUSIC.master = master; MUSIC.comp = comp; MUSIC.analyser = analyser; MUSIC.wet = wetIn;
+  MUSIC.timeBuf = new Uint8Array(analyser.fftSize);
+  applyMusicGain();
+}
+
+/* 伴奏音量：0..100 → 主增益（平方略缓，低音量也听得清） */
+function applyMusicGain() {
+  if (!MUSIC.master) return;
+  const v = clamp(state.musicVol, 0, 100) / 100;
+  MUSIC.master.gain.value = 0.95 * Math.pow(v, 1.15);
+}
+
+/* 排一个小节里的一步（absStep 为全局八分音符序号） */
+function musicStep(ctx, when, absStep) {
+  const song = MUSIC_SONGS[state.trackIdx] || MUSIC_SONGS[0];
+  const inBar = absStep % 8;
+  const bar = Math.floor(absStep / 8);
+  const ci = bar % song.chords.length;
+  const chord = song.chords[ci];
+  const root = song.roots[ci];
+  const half = MUSIC_STEP / 2;
+
+  if (song.style === 'dream') {
+    /* —— 《玻璃海》：梦幻八音盒 —— */
+    if (inBar === 0) {
+      for (let i = 0; i < chord.length; i++) {
+        mTone(ctx, when, { type: 'triangle', freq: mtof(chord[i]), end: when + MUSIC_BAR + 0.5, env: 'pad', vol: 0.040 - i * 0.003, attack: 0.7, sus: 0.6, hold: MUSIC_BAR - 0.35, release: 0.7, lp: 950, detune: (i - 1.5) * 3, wet: true });
+      }
+      mTone(ctx, when, { type: 'sine', freq: mtof(root + 12), end: when + MUSIC_BAR + 0.3, env: 'pad', vol: 0.075, attack: 0.3, sus: 0.55, hold: MUSIC_BAR - 0.6, release: 0.7, lp: 260 });
+      mTone(ctx, when, { type: 'sine', freq: mtof(root), end: when + MUSIC_BAR + 0.2, env: 'pad', vol: 0.06, attack: 0.25, sus: 0.5, hold: MUSIC_BAR - 0.7, release: 0.6 });
+    }
+    /* 八音盒琶音：每个八分音符一颗，轻脆带混响 */
+    const arp = [chord[1] + 12, chord[2] + 12, chord[3] + 12, chord[2] + 12, chord[1] + 12, chord[2] + 12, chord[3] + 12, chord[1] + 12];
+    const av = [0.085, 0.042, 0.062, 0.036, 0.075, 0.036, 0.058, 0.044];
+    mTone(ctx, when, { type: 'sine', freq: mtof(arp[inBar]), end: when + 0.5, vol: av[inBar], attack: 0.005, decay: 0.36, lp: 3400, wet: true });
+    /* 轻鼓：底鼓 0 / 5 步，轻 hat 2 / 6 步，细沙锤每步 */
+    if (inBar === 0 || inBar === 5) mTone(ctx, when, { type: 'sine', freq: [112, 45], glide: 0.1, end: when + 0.34, vol: 0.34, attack: 0.004, decay: 0.24 });
+    if (inBar === 2 || inBar === 6) mNoise(ctx, when, { freq: 7200, vol: 0.045, decay: 0.05 });
+    mNoise(ctx, when, { freq: 5200, vol: 0.013, decay: 0.028 });
+    return;
+  }
+
+  if (song.style === 'synth') {
+    /* —— 《星屑电车》：合成波 —— */
+    if (inBar === 0) {
+      for (let i = 0; i < chord.length; i++) {
+        mTone(ctx, when, { type: 'sawtooth', freq: mtof(chord[i]), end: when + MUSIC_BAR + 0.3, env: 'pad', vol: 0.018, attack: 0.35, sus: 0.55, hold: MUSIC_BAR - 0.4, release: 0.5, lp: 760, q: 1.2, detune: (i - 1.5) * 4, wet: true });
+      }
+    }
+    /* 低音推进：八分音符锯齿，反拍高八度 */
+    mTone(ctx, when, { type: 'sawtooth', freq: mtof(root + (inBar % 2 ? 12 : 0)), end: when + 0.3, vol: inBar % 2 ? 0.07 : 0.12, attack: 0.004, decay: 0.2, lp: 520, q: 2 });
+    /* 十六分琶音 */
+    const seq = [chord[0] + 24, chord[1] + 24, chord[2] + 24, chord[3] + 24, chord[2] + 24, chord[1] + 24];
+    const na = seq[(absStep * 2) % seq.length], nb = seq[(absStep * 2 + 1) % seq.length];
+    mTone(ctx, when, { type: 'sawtooth', freq: mtof(na), end: when + 0.24, vol: 0.05, attack: 0.003, decay: 0.15, lp: 2800, lpEnd: 700, q: 2.2, wet: true });
+    mTone(ctx, when + half, { type: 'sawtooth', freq: mtof(nb), end: when + half + 0.24, vol: 0.036, attack: 0.003, decay: 0.13, lp: 2400, lpEnd: 650, q: 2.2, wet: true });
+    /* 鼓组：四拍底鼓 / 2·6 军鼓 / 反拍开镲 */
+    if (inBar % 2 === 0) mTone(ctx, when, { type: 'sine', freq: [128, 44], glide: 0.09, end: when + 0.34, vol: 0.5, attack: 0.004, decay: 0.22 });
+    if (inBar === 2 || inBar === 6) {
+      mNoise(ctx, when, { type: 'bandpass', freq: 1900, q: 0.8, vol: 0.15, decay: 0.13 });
+      mTone(ctx, when, { type: 'triangle', freq: 190, end: when + 0.12, vol: 0.07, attack: 0.002, decay: 0.08 });
+    }
+    if (inBar % 2 === 1) mNoise(ctx, when, { freq: 7800, vol: 0.06, decay: inBar === 3 || inBar === 7 ? 0.1 : 0.035 });
+    return;
+  }
+
+  /* —— 《凌晨四点的风》：暖钢琴 lo-fi —— */
+  if (inBar === 0) {
+    mTone(ctx, when, { type: 'sine', freq: mtof(root), end: when + 1.9, env: 'pad', vol: 0.11, attack: 0.02, sus: 0.5, hold: 1.3, release: 0.45 });
+  }
+  if (inBar === 4) {
+    mTone(ctx, when, { type: 'sine', freq: mtof(root + 7), end: when + 1.6, env: 'pad', vol: 0.085, attack: 0.02, sus: 0.45, hold: 1.0, release: 0.4 });
+  }
+  /* 电钢琴和弦：0 / 3 / 4 / 6 步轻扫（错开 14ms 像手指滚过琴键） */
+  if (inBar === 0 || inBar === 3 || inBar === 4 || inBar === 6) {
+    for (let i = 0; i < chord.length; i++) {
+      mTone(ctx, when + i * 0.014, { type: 'triangle', freq: mtof(chord[i] + 12), end: when + 1.3, vol: inBar === 0 ? 0.05 : 0.03, attack: 0.008, decay: 0.9, lp: 1700, wet: true });
+      if (inBar === 0 && (i === 0 || i === 2)) mTone(ctx, when + i * 0.014, { type: 'sine', freq: mtof(chord[i] + 12), end: when + 1.2, vol: 0.034, attack: 0.01, decay: 0.8 });
+    }
+  }
+  /* 鼓：懒散底鼓 0 / 5，边击 4，hat 2 / 6 / 7 */
+  if (inBar === 0 || inBar === 5) mTone(ctx, when, { type: 'sine', freq: [100, 42], glide: 0.1, end: when + 0.34, vol: 0.4, attack: 0.004, decay: 0.24 });
+  if (inBar === 4) mNoise(ctx, when, { type: 'bandpass', freq: 2500, q: 1.2, vol: 0.07, decay: 0.035 });
+  if (inBar === 2 || inBar === 6 || inBar === 7) mNoise(ctx, when, { freq: 6400, vol: 0.032, decay: 0.035 });
+  /* 黑胶底噪 + 偶发爆点 */
+  mNoise(ctx, when, { type: 'bandpass', freq: 3200, q: 0.5, vol: 0.007, decay: 0.08 });
+  if (hash01('crackle' + absStep, 5) > 0.87) mNoise(ctx, when + 0.12, { type: 'bandpass', freq: 2200, q: 1.5, vol: 0.03, decay: 0.02 });
+}
+
+function musicKill() {
+  const live = MUSIC.live;
+  MUSIC.live = [];
+  for (const s of live) {
+    try { s.onended = null; } catch (e) { /* ignore */ }
+    try { s.stop(); } catch (e) { /* ignore */ }
+    try { s.disconnect(); } catch (e) { /* ignore */ }
+  }
+  MUSIC.nextStep = 0;
+}
+
+/* 换歌 / 从头重放：停掉已排的音符并让 pump 重新对齐 */
+function musicRestart() {
+  musicKill();
+  MUSIC.anchor = null;
+}
+
+function musicResume() {
+  const ctx = getAudioCtx();
+  if (!ctx) return;
+  if (!MUSIC.master) musicInit(ctx);
+  resumeAudioCtx();
+  if (MUSIC.running) return;
+  MUSIC.running = true;
+  MUSIC.anchor = null;
+  if (!MUSIC.timer) MUSIC.timer = setInterval(musicPump, 60);
+  musicPump();
+}
+
+function musicHalt() {
+  MUSIC.running = false;
+  if (MUSIC.timer) { clearInterval(MUSIC.timer); MUSIC.timer = 0; }
+  MUSIC.anchor = null;
+  musicKill();
+  MUSIC.level = 0;
+}
+
+/* 提前 0.45s 排程：按 musicNow() 把时间映射到 AudioContext 时钟 */
+function musicPump() {
+  if (!MUSIC.running || !MUSIC.master) return;
+  if (!isSinging()) return;
+  const ctx = MUSIC.ctx;
+  if (!ctx || ctx.state !== 'running') return;
+  const mt = musicNow();
+  if (mt >= TRACK_DURATION - 0.05) return;
+  if (MUSIC.anchor == null) {
+    MUSIC.anchor = ctx.currentTime + 0.07;
+    MUSIC.anchorMt = mt;
+    MUSIC.nextStep = Math.ceil(mt / MUSIC_STEP - 1e-6);
+  }
+  const horizon = mt + 0.45;
+  let guard = 0;
+  while (MUSIC.nextStep * MUSIC_STEP < horizon && guard++ < 16) {
+    const st = MUSIC.nextStep++;
+    const when = MUSIC.anchor + st * MUSIC_STEP - MUSIC.anchorMt;
+    if (when < ctx.currentTime - 0.03) continue;      // 迟到太多就不补了
+    try { musicStep(ctx, when, st); } catch (e) { /* 单个音符失败不影响整首 */ }
+  }
+  /* 电平（自检 / 调试用） */
+  if (MUSIC.analyser) {
+    if (!MUSIC.timeBuf || MUSIC.timeBuf.length !== MUSIC.analyser.fftSize) MUSIC.timeBuf = new Uint8Array(MUSIC.analyser.fftSize);
+    MUSIC.analyser.getByteTimeDomainData(MUSIC.timeBuf);
+    let mx = 0;
+    for (let i = 0; i < MUSIC.timeBuf.length; i++) {
+      const v = Math.abs(MUSIC.timeBuf[i] - 128) / 128;
+      if (v > mx) mx = v;
+    }
+    MUSIC.level = mx;
+  }
+}
+
+/* ---------------- 音量（v1.9）：人声 / 伴奏分开调，记忆到本机 ---------------- */
+function voiceGainValue() {
+  return Math.pow(clamp(state.voiceVol, 0, 100) / 100, 1.3);
+}
+function setVoiceVol(v, silent) {
+  const val = clamp(Math.round(Number(v) || 0), 0, 100);
+  state.voiceVol = val;
+  PREF.set('voice_vol', val);
+  if (TTS.out) { try { TTS.out.gain.value = voiceGainValue(); } catch (e) { /* ignore */ } }
+  if (voiceVolEl) voiceVolEl.value = String(val);
+  if (voiceVolTxt) voiceVolTxt.textContent = String(val);
+  if (!silent) toast('人声音量 → ' + val + '%');
+  return val;
+}
+function setMusicVol(v, silent) {
+  const val = clamp(Math.round(Number(v) || 0), 0, 100);
+  state.musicVol = val;
+  PREF.set('music_vol', val);
+  applyMusicGain();
+  if (musicVolEl) musicVolEl.value = String(val);
+  if (musicVolTxt) musicVolTxt.textContent = String(val);
+  if (!silent) toast('伴奏音量 → ' + val + '%');
+  return val;
+}
+
+/* ---------------- 「我喜欢…」偏好记忆（v1.9） ---------------- */
+function loadFav() {
+  try { return JSON.parse(localStorage.getItem('holo_fav') || 'null') || {}; } catch (e) { return {}; }
+}
+function saveFav(patch) {
+  const cur = loadFav();
+  const nx = Object.assign({}, cur);
+  if (patch && patch.scene != null && SCENES[patch.scene]) nx.scene = patch.scene;
+  if (patch && patch.track != null && TRACKS[patch.track]) nx.track = Number(patch.track);
+  try { localStorage.setItem('holo_fav', JSON.stringify(nx)); } catch (e) { /* ignore */ }
+  return nx;
+}
+
+/* ---------------- 提醒 / 备忘（v1.9）：存本机，页面开着时到点播报 ---------------- */
+let MEMOS = [];
+function loadMemos() {
+  try {
+    const a = JSON.parse(localStorage.getItem('holo_memos') || '[]');
+    MEMOS = Array.isArray(a) ? a.filter((m) => m && typeof m.text === 'string').slice(-40) : [];
+  } catch (e) { MEMOS = []; }
+}
+function saveMemos() {
+  try {
+    const keep = MEMOS.filter((m) => !m.done || Date.now() - (m.doneAt || 0) < 2 * 86400000).slice(-40);
+    localStorage.setItem('holo_memos', JSON.stringify(keep));
+  } catch (e) { /* ignore */ }
+}
+function addMemo(text, at) {
+  const item = {
+    id: Date.now().toString(36) + Math.floor(Math.random() * 1e4).toString(36),
+    text: String(text || '').trim().slice(0, 80) || '这件事',
+    at: at ? Number(at) : null, done: false, createdAt: Date.now(),
+  };
+  MEMOS.push(item);
+  saveMemos();
+  return item;
+}
+function clearMemos() {
+  MEMOS = MEMOS.filter((m) => m.done);
+  saveMemos();
+}
+function pendingMemos() { return MEMOS.filter((m) => !m.done); }
+function fmtMemoTime(at) {
+  if (!at) return '备忘';
+  const d = new Date(at), n = new Date();
+  const hm = String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
+  const day0 = new Date(n.getFullYear(), n.getMonth(), n.getDate()).getTime();
+  const dd = Math.round((new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime() - day0) / 86400000);
+  if (dd === 0) return '今天 ' + hm;
+  if (dd === 1) return '明天 ' + hm;
+  return (d.getMonth() + 1) + '月' + d.getDate() + '日 ' + hm;
+}
+/* 解析中文时间：3 秒后 / 5 分钟后 / 半小时后 / 2 小时后 / 今天 8 点 / 明天 8:30 / 20点15分 */
+function parseRemindAt(s) {
+  const txt = String(s || '');
+  const now = new Date();
+  let m = txt.match(/(\d{1,3})\s*(秒钟|秒)(?:钟)?(?:后|之后|以后|内)?/);
+  if (m) return { at: now.getTime() + Math.max(1, +m[1]) * 1000, label: m[1] + ' 秒后', rest: txt.replace(m[0], ' ') };
+  m = txt.match(/(\d{1,3})\s*(分钟|分)(?:钟)?(?:后|之后|以后|内)?/);
+  if (m) return { at: now.getTime() + Math.max(1, +m[1]) * 60000, label: m[1] + ' 分钟后', rest: txt.replace(m[0], ' ') };
+  m = txt.match(/半\s*(?:个)?\s*(?:小时|钟头)(?:后|之后|以后)?/);
+  if (m) return { at: now.getTime() + 30 * 60000, label: '半小时后', rest: txt.replace(m[0], ' ') };
+  m = txt.match(/(\d{1,2})\s*(?:个)?\s*(?:小时|钟头)(?:后|之后|以后)?/);
+  if (m) return { at: now.getTime() + Math.max(1, +m[1]) * 3600000, label: m[1] + ' 小时后', rest: txt.replace(m[0], ' ') };
+  m = txt.match(/((?:今天|明天|后天|明早|明晚|今早|今晚|明儿)?(?:早上|上午|中午|下午|晚上)?)\s*(\d{1,2})\s*[点:：时]\s*(半|\d{1,2})?\s*分?/);
+  if (m) {
+    const dayWord = m[1] || '';
+    let hh = +m[2];
+    const mm = m[3] === '半' ? 30 : (m[3] ? +m[3] : 0);
+    if (hh > 24 || mm > 59) return null;
+    if (/下午|晚上|今晚|明晚/.test(dayWord) && hh < 12) hh += 12;
+    const d = new Date(now.getTime());
+    d.setHours(hh, mm, 0, 0);
+    if (/后天/.test(dayWord)) d.setDate(d.getDate() + 2);
+    else if (/明/.test(dayWord)) d.setDate(d.getDate() + 1);
+    if (d.getTime() <= now.getTime() + 800) d.setDate(d.getDate() + 1);
+    return { at: d.getTime(), label: fmtMemoTime(d.getTime()), rest: txt.replace(m[0], ' ') };
+  }
+  return null;
+}
+/* 到点触发：气泡 + 聊天记录 + 语音播报（不打断正在进行的对话） */
+function fireMemo(m) {
+  m.done = true; m.doneAt = Date.now();
+  saveMemos();
+  const say = '到点啦：' + m.text + '。';
+  addMsg('ai', '⏰ ' + say, 'happy');
+  toast('⏰ ' + say);
+  if (state.busy || state.mode === 'bridge' || state.busyPreview) return;
+  if (state.state === 'sleeping') setState('idle');
+  speak(say, { emotion: 'happy', force: true }).then(() => {
+    if (state.busy) return;
+    if (state.state === 'speaking') setState(state.sleepPending ? 'sleeping' : 'idle');
+    hideBubble(2600);
+  });
+}
+function checkMemos() {
+  const now = Date.now();
+  for (const m of MEMOS) {
+    if (!m.done && m.at && m.at <= now) fireMemo(m);
+  }
+}
+
 /* ---------------- 工具实现（与 MCP 工具同名） ---------------- */
 const TOOL_IMPL = {
   'cabin.set_scene': (a) => { if (SCENES[a.scene]) setScene(a.scene); else throw new Error('unknown scene'); },
@@ -686,7 +1152,15 @@ const TOOL_IMPL = {
   'cabin.music.pause': () => pauseMusic(),
   'cabin.music.resume': () => resumeMusic(),
   'cabin.music.next': () => nextTrack(),
+  'cabin.music.prev': () => prevTrack(),
   'cabin.music.stop': () => stopMusic(),
+  'cabin.set_volume': (a) => {
+    if (a.voice != null) setVoiceVol(a.voice);
+    if (a.music != null) setMusicVol(a.music);
+  },
+  'cabin.save_fav': (a) => { saveFav(a); },
+  'cabin.memo.add': (a) => { addMemo(a.text, a.at); },
+  'cabin.memo.clear': () => { clearMemos(); },
   'cabin.set_mode': (a) => {
     if (a.mode === 'sleep') { state.sleepPending = true; stopMusic(); }
     else { state.sleepPending = false; if (state.state === 'sleeping') setState('idle'); }
@@ -720,6 +1194,9 @@ const TTS = {
   probed: false, probing: null,
   ctx: null, source: null, analyser: null, timeBuf: null, raf: 0,
   playing: false, amp: 0, ampAt: 0, token: 0, audioEl: null, finish: null, sources: [],
+  wide: 0,                    // v1.9：说话时的元音宽/圆（频谱重心估计，+ 展唇 / − 圆唇）
+  freqBuf: null,              // v1.9：频谱缓冲（判断元音口型）
+  out: null,                  // v1.9：人声输出增益（人声音量滑杆）
   lastWarn: 0,
   lastProbeAt: 0,             // 最近一次探测完成的时刻（避免离线时每句回复都多等 1.3s 超时）
   warnedOffline: false,       // 首次探测到离线时提示一次（说明为什么播报与试听不同）
@@ -759,7 +1236,7 @@ function stopVoicePlayback() {
     try { TTS.audioEl.onended = null; TTS.audioEl.pause(); TTS.audioEl.removeAttribute('src'); TTS.audioEl.load(); } catch (e) { /* ignore */ }
     TTS.audioEl = null;
   }
-  TTS.playing = false; TTS.amp = 0; TTS.ampAt = 0;
+  TTS.playing = false; TTS.amp = 0; TTS.ampAt = 0; TTS.wide = 0;
   if ('speechSynthesis' in window) { try { window.speechSynthesis.cancel(); } catch (e) { /* ignore */ } }
   const f = TTS.finish;
   TTS.finish = null;
@@ -778,6 +1255,29 @@ function startAmpLoop() {
     const rms = Math.sqrt(sum / TTS.timeBuf.length);
     TTS.amp = clamp(rms * 3.8, 0, 1);
     TTS.ampAt = performance.now();
+    /* v1.9 说话元音口型：前元音（i / e，高频能量强）→ 展唇（+），后元音（u / o，低频能量强）→ 圆唇（−）
+       用「高频带 vs 低频带」能量比估计。实测频谱重心在 1.6k~2.2kHz 几乎不动（一直顶在上限），
+       改成 750Hz 以下与 1.1kHz 以上的能量占比之差，才能真的分出「咿」和「哦」 */
+    if (TTS.freqBuf && TTS.analyser) {
+      TTS.analyser.getByteFrequencyData(TTS.freqBuf);
+      const buf = TTS.freqBuf, an = TTS.analyser;
+      const binHz = an.context.sampleRate / an.fftSize;
+      let lo = 0, hi = 0;
+      for (let i = 1; i < buf.length; i++) {
+        const hz = i * binHz;
+        if (hz > 4000) break;
+        const p = buf[i] * buf[i];
+        if (hz < 750) lo += p; else if (hz > 1100) hi += p;
+      }
+      const tot = lo + hi;
+      if (tot > 36000) {
+        const r = (hi - lo) / tot;                       // 实测前元音约 +0.4~+0.8，后元音约 -0.3~-0.1
+        const tgt = clamp((r - 0.26) / 0.38, -1, 1);
+        TTS.wide += (tgt - TTS.wide) * 0.32;
+      } else {
+        TTS.wide *= 0.86;
+      }
+    }
     TTS.raf = requestAnimationFrame(tick);
   };
   cancelAnimationFrame(TTS.raf || 0);
@@ -826,13 +1326,18 @@ function buildVoiceChain(ctx) {
   analyser.fftSize = 512;
   analyser.smoothingTimeConstant = 0.5;
   tail.connect(analyser);
-  analyser.connect(ctx.destination);
-  return { input: input, analyser: analyser };
+  /* v1.9：人声输出增益（人声音量滑杆）；Analyser 放在它前面，口型包络不受音量影响 */
+  const out = ctx.createGain();
+  out.gain.value = voiceGainValue();
+  analyser.connect(out);
+  out.connect(ctx.destination);
+  return { input: input, analyser: analyser, out: out };
 }
 function voiceChain(ctx) {
   if (!TTS.chain || TTS.chainCtx !== ctx) {
     TTS.chain = buildVoiceChain(ctx);
     TTS.chainCtx = ctx;
+    TTS.out = TTS.chain.out;
   }
   return TTS.chain;
 }
@@ -860,6 +1365,8 @@ function playAudioBuffers(buffers, gapMs) {
     const chain = voiceChain(ctx);
     TTS.analyser = chain.analyser;
     TTS.timeBuf = new Uint8Array(chain.analyser.fftSize);
+    TTS.freqBuf = new Uint8Array(chain.analyser.frequencyBinCount);
+    TTS.wide = 0;
     const srcs = [];
     let at = ctx.currentTime + 0.03;
     decoded.forEach((buffer, i) => {
@@ -897,6 +1404,7 @@ function playAudioElement(url, tag) {
     const a = new Audio();
     a.preload = 'auto';
     a.src = url;
+    try { a.volume = clamp(state.voiceVol / 100, 0, 1); } catch (e) { /* ignore */ }
     TTS.audioEl = a;
     TTS.playing = true;
     a.onended = finish;
@@ -1094,6 +1602,7 @@ function speakSystem(text, v, emotion) {
       u.pitch = clamp((v.fpPitch || 1) + emo.pitch * dyn * 0.02, 0.4, 2);
       const sv = pickSystemVoice(v);
       if (sv) { u.voice = sv; if (sv.lang) u.lang = sv.lang; }
+      u.volume = clamp(state.voiceVol / 100, 0, 1);
       u.onboundary = () => { pulseSpeech(); };
       u.onend = () => { clearTimeout(timer); finish(); };
       u.onerror = () => { clearTimeout(timer); finish(); };
@@ -1234,7 +1743,7 @@ const DIALECT_LOCALE = (() => {
       [/^你好呀(.*?)，我是小智，现在住在全息舱里。想听歌、换场景，还是聊聊天？$/, '你好嘛$1，我是小智，就住在这个全息舱里头。想听歌、换个场景，还是摆哈龙门阵？'],
       [/^现在是 (\d+) 点 (\d+) 分。$/, '这会儿是 $1 点 $2 分。'],
       [/^今天是 (\d+) 月 (\d+) 日，星期(.)。$/, '今天是 $1 月 $2 号，星期$3。'],
-      [/^我偷偷看了一眼窗外：晴，气温 23 度，湿度 48%。很适合把音量调小一点，听首歌。$/, '我悄悄瞅了一眼窗子外头：晴，23 度，湿度 48%。巴适得很，把音量调小点，听首歌嘛。'],
+      [/^我偷偷看了一眼窗外：晴，23 度，湿度 48%。不过这是演示天气，接上真实天气接口才会实时更新。很适合把音量调小一点，听首歌。$/, '我悄悄瞅了一眼窗子外头：晴，23 度，湿度 48%。不过这是演示天气，接到真实天气接口才得实时更新。巴适得很，把音量调小点，听首歌嘛。'],
       [/^好，下一首。$/, '要得，下一首哈。'],
       [/^现在还没在放歌，先来一首《(.*?)》吧。$/, '这会儿还没得歌在放，先来一首《$1》嘛。'],
       [/^好，先暂停。想继续的时候说「继续」就行。$/, '要得，先按起。想听就喊一声「继续」。'],
@@ -1282,7 +1791,7 @@ const DIALECT_LOCALE = (() => {
       [/^你好呀(.*?)，我是小智，现在住在全息舱里。想听歌、换场景，还是聊聊天？$/, '你好啊$1，我是小智，就住这全息舱里。想听歌、换场景，还是唠两句？'],
       [/^现在是 (\d+) 点 (\d+) 分。$/, '这会儿 $1 点 $2 分。'],
       [/^今天是 (\d+) 月 (\d+) 日，星期(.)。$/, '今儿是 $1 月 $2 号，星期$3。'],
-      [/^我偷偷看了一眼窗外：晴，气温 23 度，湿度 48%。很适合把音量调小一点，听首歌。$/, '我偷摸瞅了一眼窗外：晴，23 度，湿度 48%。这天气不赖，把音量调小点，听首歌呗。'],
+      [/^我偷偷看了一眼窗外：晴，23 度，湿度 48%。不过这是演示天气，接上真实天气接口才会实时更新。很适合把音量调小一点，听首歌。$/, '我偷摸瞅了一眼窗外：晴，23 度，湿度 48%。不过这是演示天气，接上真实天气接口才能实时更新。这天气不赖，把音量调小点，听首歌呗。'],
       [/^好，下一首。$/, '成，下一首，走着！'],
       [/^现在还没在放歌，先来一首《(.*?)》吧。$/, '还没放歌呢，先整一首《$1》呗。'],
       [/^好，先暂停。想继续的时候说「继续」就行。$/, '成，先停一下。想接着听就喊「继续」。'],
@@ -1328,7 +1837,7 @@ const DIALECT_LOCALE = (() => {
       [/^你好呀(.*?)，我是小智，现在住在全息舱里。想听歌、换场景，还是聊聊天？$/, '你好呀$1，我是小智，就住在这全息舱里。想听歌、换场景，还是谝一会儿？'],
       [/^现在是 (\d+) 点 (\d+) 分。$/, '这会儿 $1 点 $2 分咧。'],
       [/^今天是 (\d+) 月 (\d+) 日，星期(.)。$/, '今儿是 $1 月 $2 号，星期$3。'],
-      [/^我偷偷看了一眼窗外：晴，气温 23 度，湿度 48%。很适合把音量调小一点，听首歌。$/, '我偷着瞅了一眼窗外：晴，23 度，湿度 48%。美得很，把音量调小些，听首歌。'],
+      [/^我偷偷看了一眼窗外：晴，23 度，湿度 48%。不过这是演示天气，接上真实天气接口才会实时更新。很适合把音量调小一点，听首歌。$/, '我偷着瞅了一眼窗外：晴，23 度，湿度 48%。不过这是演示天气，接上真实天气接口才会实时更新。美得很，把音量调小些，听首歌。'],
       [/^好，下一首。$/, '能成，下一首。'],
       [/^现在还没在放歌，先来一首《(.*?)》吧。$/, '还没放歌呢，先来一首《$1》嘛。'],
       [/^好，先暂停。想继续的时候说「继续」就行。$/, '能成，先停一哈。想听咧就喊「继续」。'],
@@ -1376,7 +1885,7 @@ const DIALECT_LOCALE = (() => {
       [/^你好呀(.*?)，我是小智，现在住在全息舱里。想听歌、换场景，还是聊聊天？$/, '你好呀$1，我係小智，而家住喺全息艙入面。想聽歌、轉場景，定係傾下偈？'],
       [/^现在是 (\d+) 点 (\d+) 分。$/, '而家係 $1 點 $2 分。'],
       [/^今天是 (\d+) 月 (\d+) 日，星期(.)。$/, '今日係 $1 月 $2 號，星期$3。'],
-      [/^我偷偷看了一眼窗外：晴，气温 23 度，湿度 48%。很适合把音量调小一点，听首歌。$/, '我偷偷望咗一眼窗外：晴，23 度，濕度 48%。好適合將音量校細啲，聽首歌。'],
+      [/^我偷偷看了一眼窗外：晴，23 度，湿度 48%。不过这是演示天气，接上真实天气接口才会实时更新。很适合把音量调小一点，听首歌。$/, '我偷偷望咗一眼窗外：晴，23 度，濕度 48%。不過呢個係演示天氣，接上真實天氣接口先會實時更新。好適合將音量校細啲，聽首歌。'],
       [/^好，下一首。$/, '好呀，下一首。'],
       [/^现在还没在放歌，先来一首《(.*?)》吧。$/, '而家仲未播歌，不如先嚟一首《$1》啦。'],
       [/^好，先暂停。想继续的时候说「继续」就行。$/, '好，暫停先。想繼續嘅時候講「繼續」就得。'],
@@ -1425,7 +1934,7 @@ const DIALECT_LOCALE = (() => {
       [/^你好呀(.*?)，我是小智，现在住在全息舱里。想听歌、换场景，还是聊聊天？$/, '嗨$1，我是小智，現在住在全息艙裡。想聽歌、換場景，還是聊聊天呢？'],
       [/^现在是 (\d+) 点 (\d+) 分。$/, '現在是 $1 點 $2 分。'],
       [/^今天是 (\d+) 月 (\d+) 日，星期(.)。$/, '今天是 $1 月 $2 日，星期$3。'],
-      [/^我偷偷看了一眼窗外：晴，气温 23 度，湿度 48%。很适合把音量调小一点，听首歌。$/, '我偷偷看了一下窗外：晴，23 度，濕度 48%。很適合把音量調小一點，聽首歌。'],
+      [/^我偷偷看了一眼窗外：晴，23 度，湿度 48%。不过这是演示天气，接上真实天气接口才会实时更新。很适合把音量调小一点，听首歌。$/, '我偷偷看了一下窗外：晴，23 度，濕度 48%。不過這是演示天氣，接上真實天氣接口才會即時更新。很適合把音量調小一點，聽首歌。'],
       [/^好，下一首。$/, '好喔，下一首～'],
       [/^现在还没在放歌，先来一首《(.*?)》吧。$/, '現在還沒在放歌，先來一首《$1》吧。'],
       [/^好，先暂停。想继续的时候说「继续」就行。$/, '好喔，先暫停。想繼續的時候說「繼續」就可以囉。'],
@@ -1553,6 +2062,113 @@ function mockThink(raw, wasSleeping) {
       + '。音色是' + v.name + '，形象是' + AVATARS[state.avatar].name + '。', 'neutral');
   }
 
+  /* 音量 / 伴奏（v1.9）：人声、伴奏分开调；放在换语音包之前，避免「声音大一点」被当成换声线 */
+  if (/音量|大声|小声|响一点|轻一点|大点声|小点声|小声点|大声点|人声|声音.{0,3}(大|小|响|轻|高|低|调)|伴奏|音乐.*(大|响|小|轻)|(大|响|小|轻)一点.*(音乐|伴奏)/.test(noSpace)) {
+    const pct = noSpace.match(/(?:音量|人声|伴奏|音乐)(?:调到|调成|设为|设成|到)?(\d{1,3})%?/);
+    const isMusic = /伴奏|音乐/.test(noSpace) && !/人声|说话|播报|声音/.test(noSpace);
+    const isVoice = /人声|说话|播报|声音/.test(noSpace) && !/伴奏|音乐/.test(noSpace);
+    if (pct && /音量/.test(noSpace) && !isMusic && !isVoice) {
+      const v = clamp(Number(pct[1]), 0, 100);
+      const mv = clamp(Math.round(v * 0.5), 0, 100);
+      return out('音量调到 ' + v + '%：人声 ' + v + '、伴奏 ' + mv + '。', 'neutral', [{ tool: 'cabin.set_volume', args: { voice: v, music: mv } }]);
+    }
+    if (pct && (isMusic || isVoice)) {
+      const v = clamp(Number(pct[1]), 0, 100);
+      if (isMusic) return out('伴奏音量调到 ' + v + '% 了。', 'neutral', [{ tool: 'cabin.set_volume', args: { music: v } }]);
+      return out('人声音量调到 ' + v + '% 了。', 'neutral', [{ tool: 'cabin.set_volume', args: { voice: v } }]);
+    }
+    const up = /大|响|高|加/.test(noSpace) && !/小|轻|低|减|关/.test(noSpace);
+    const down = /小|轻|低|减|关/.test(noSpace) && !/大|响|高|加/.test(noSpace);
+    if (up || down) {
+      const d = up ? 15 : -15;
+      if (isMusic) {
+        const mv = clamp(state.musicVol + d, 0, 100);
+        return out('伴奏音量调到 ' + mv + '% 了。', 'neutral', [{ tool: 'cabin.set_volume', args: { music: mv } }]);
+      }
+      if (isVoice) {
+        const vv = clamp(state.voiceVol + d, 0, 100);
+        return out('人声音量调到 ' + vv + '% 了。', 'neutral', [{ tool: 'cabin.set_volume', args: { voice: vv } }]);
+      }
+      const vv = clamp(state.voiceVol + d, 0, 100), mv = clamp(state.musicVol + Math.round(d / 2), 0, 100);
+      return out('好，' + (up ? '大声一点' : '小声一点') + '：人声 ' + vv + '%，伴奏 ' + mv + '%。', 'happy', [{ tool: 'cabin.set_volume', args: { voice: vv, music: mv } }]);
+    }
+    return out('音量可以用右侧的「人声 / 伴奏」滑杆调，也可以跟我说「大声点」「伴奏小一点」。', 'neutral');
+  }
+
+  /* 提醒 / 备忘（v1.9）：先看清单 / 清空，再建新的 */
+  if (/我的提醒|提醒清单|有哪些提醒|有什么提醒|哪些提醒|记了什么|记下了什么|看看提醒|待办清单|备忘录/.test(noSpace) && !/提醒我|记一下|记下来|设个提醒/.test(noSpace)) {
+    const list = pendingMemos();
+    if (!list.length) return out('现在没有要提醒的事。想记的话说「提醒我 1 分钟后 喝水」。', 'neutral');
+    const parts = list.slice(0, 5).map((m, i) => (i + 1) + '）' + (m.at ? fmtMemoTime(m.at) + ' ' : '') + m.text);
+    return out('你有 ' + list.length + ' 条提醒：' + parts.join('；') + '。', 'neutral');
+  }
+  if (/(清空|取消|删掉|删除|去掉).*(提醒|备忘)|(提醒|备忘).*(都清|清空|全删|都不要)/.test(noSpace)) {
+    if (!pendingMemos().length) return out('现在没有提醒可以清。', 'neutral');
+    return out('好，提醒都清空了。', 'neutral', [{ tool: 'cabin.memo.clear', args: {} }]);
+  }
+  if (/提醒我|提醒一下|记一下|记下来|帮我记|备忘一下|记个事|设个提醒|定个提醒|设个闹钟|定个闹钟/.test(noSpace)) {
+    const mm = text.match(/([^，。！？,.!?]*(?:提醒我|提醒一下|记一下|记下来|帮我记[一下]?|备忘一下|记个事|设个提醒|定个提醒|设个闹钟|定个闹钟))[：:，,\s]*(.*)$/);
+    const prefix = mm ? mm[1] : '';
+    const restIn = mm ? (mm[2] || '') : text;
+    const tm = parseRemindAt(prefix + ' ' + restIn);
+    const rawTask = tm ? tm.rest : (prefix + ' ' + restIn);
+    const task = rawTask
+      .replace(/提醒我|提醒一下|记一下|记下来|帮我记一下|帮我记|备忘一下|记个事|设个提醒|定个提醒|设个闹钟|定个闹钟/g, '')
+      .replace(/^[，,：:\s]+|[，,。！!？?\s～~]+$/g, '').trim() || '这件事';
+    if (tm) {
+      return out('好嘞，' + tm.label + (/\d$/.test(tm.label) ? ' ' : '') + '提醒你：' + task + '。到点我会开口叫你。', 'happy', [{ tool: 'cabin.memo.add', args: { text: task, at: tm.at } }]);
+    }
+    return out('记下了：' + task + '。', 'neutral', [{ tool: 'cabin.memo.add', args: { text: task } }]);
+  }
+
+  /* 上一首 / 再来一遍（v1.9） */
+  if (/上一首|上一曲|前一首|前面那首|倒回去|往回切/.test(noSpace)) {
+    const idx = state.musicActive ? (state.trackIdx - 1 + TRACKS.length) % TRACKS.length : TRACKS.length - 1;
+    return out('好，上一首：《' + TRACKS[idx].title + '》。', 'happy', [{ tool: 'cabin.music.prev', args: {} }]);
+  }
+  if (/再来一遍|再放一遍|重放|重新放|重唱|再唱一遍|再来一次|再听一遍/.test(noSpace)) {
+    if (!state.musicActive) {
+      return out('好呀，来一首《' + TRACKS[0].title + '》。', 'happy', [
+        { tool: 'cabin.set_scene', args: { scene: TRACKS[0].scene } },
+        { tool: 'cabin.music.play', args: { track: 0 } },
+      ]);
+    }
+    return out('好，再来一遍《' + TRACKS[state.trackIdx].title + '》。', 'happy', [{ tool: 'cabin.music.play', args: { track: state.trackIdx } }]);
+  }
+
+  /* 记住喜好 / 老样子（v1.9）：放在「场景」之前，避免「我喜欢月夜」被当成切场景 */
+  if (/喜欢|爱听|最爱|偏爱|爱看/.test(noSpace)) {
+    const favScene = pickScene(noSpace);
+    let favTrack = -1;
+    TRACKS.forEach((t, i) => { if (noSpace.includes(t.title)) favTrack = i; });
+    if (favTrack < 0) {
+      if (/玻璃海|玻璃/.test(noSpace)) favTrack = 0;
+      else if (/星屑|电车/.test(noSpace)) favTrack = 1;
+      else if (/凌晨|四点/.test(noSpace)) favTrack = 2;
+    }
+    if (favScene != null || favTrack >= 0) {
+      const both = [];
+      if (favScene != null) both.push('「' + SCENES[favScene].name + '」场景');
+      if (favTrack >= 0) both.push('《' + TRACKS[favTrack].title + '》');
+      const args = {};
+      if (favScene != null) args.scene = favScene;
+      if (favTrack >= 0) args.track = favTrack;
+      return out('记住啦，你喜欢' + both.join('和') + '。以后说「老样子」，我就照这个来。', 'happy', [{ tool: 'cabin.save_fav', args: args }]);
+    }
+    if (!/声音|音色|语音|形象|角色|样子|说话|方言|小[暖澈糯夜燃智艺]|晓[北妮曼]|云[龙哲]|川哥|幺妹/.test(noSpace)) {
+      return out('你想让我记下最喜欢哪个场景、哪首歌？可以说「我喜欢月夜的场景」或者「我喜欢《玻璃海》」。', 'happy');
+    }
+  }
+  if (/老样子|照旧|按我喜欢的|和我口味|老规矩/.test(noSpace)) {
+    const fav = loadFav();
+    if (fav.scene == null && fav.track == null) return out('你还没告诉我喜欢什么呢。说一句「我喜欢月夜的场景」，我就记住啦。', 'neutral');
+    const tools = [];
+    const names = [];
+    if (fav.scene != null && SCENES[fav.scene]) { tools.push({ tool: 'cabin.set_scene', args: { scene: fav.scene } }); names.push('「' + SCENES[fav.scene].name + '」场景'); }
+    if (fav.track != null && TRACKS[fav.track]) { tools.push({ tool: 'cabin.music.play', args: { track: fav.track } }); names.push('《' + TRACKS[fav.track].title + '》'); }
+    return out('好，老样子：' + names.join(' + ') + '。', 'happy', tools);
+  }
+
   /* 换语音包：普通话 7 款 + 方言 8 款（含川渝话 2 款） */
   if (/音色|声音|语音包|发音人|嗓音|声线|换个声|换女声|换男声|女声|男声|童声|御姐|萝莉|大叔|方言|东北话|东北腔|陕西话|陕西腔|关中话|粤语|广东话|白话|香港话|台湾腔|台湾话|台普|湾湾|小艺|晓北|晓妮|晓曼|云龙|晓臻|云哲|川渝|川普|椒盐|川哥|幺妹|四川话|河南话|湖南话|上海话|天津话|山东话|闽南话|潮汕话|客家话|武汉话|重庆话|贵州话|云南话|广西话|江西话|(换|切|改|用|要|来)(成|到)?小[暖澈糯夜燃智艺]/.test(noSpace)) {
     let vid = null;
@@ -1634,7 +2250,7 @@ function mockThink(raw, wasSleeping) {
     return out('今天是 ' + (d.getMonth() + 1) + ' 月 ' + d.getDate() + ' 日，星期' + wd + '。', 'neutral');
   }
   if (/天气|气温|冷不冷|热不热|下雨/.test(noSpace)) {
-    return out('我偷偷看了一眼窗外：晴，气温 23 度，湿度 48%。很适合把音量调小一点，听首歌。', 'happy');
+    return out('我偷偷看了一眼窗外：晴，23 度，湿度 48%。不过这是演示天气，接上真实天气接口才会实时更新。很适合把音量调小一点，听首歌。', 'happy');
   }
 
   /* 笑话 */
@@ -2000,17 +2616,21 @@ let singWide = 0, shapeCur = 0;   // 唱歌元音口型：目标（展唇 + / �
 
 function isSinging() { return state.musicActive && !state.musicPaused && state.state === 'idle'; }
 
+let singAmpNow = 0;   // 当前音节重音（传给舞台灯柱，让灯柱跟歌词重音起伏）
+
 function syncSinging() {
   const on = isSinging();
   document.body.classList.toggle('singing', on);
   if (A3D) A3D.setSinging(on);
+  if (on) musicResume(); else musicHalt();   // v1.9：放歌才响伴奏，暂停 / 说话 / 停止立即静音
 }
 
 function pulseSpeech() { pulse = 1; }
 
 function speechTarget(t) {
-  // 真实语音包播放时的音频包络优先（WebAudio Analyser，220ms 内有效）
-  if (TTS.playing && performance.now() - TTS.ampAt < 220) { singWide = 0; return clamp(0.12 + TTS.amp, 0, 1); }
+  singAmpNow = 0;
+  // 真实语音包播放时的音频包络优先（WebAudio Analyser，220ms 内有效）；v1.9 说话也带元音口型
+  if (TTS.playing && performance.now() - TTS.ampAt < 220) { singWide = TTS.wide; return clamp(0.12 + TTS.amp, 0, 1); }
   // 桥接端 / 实机推来的真实音频能量优先（150ms 内有效）
   if (performance.now() - state.mouthOverrideAt < 150) { singWide = 0; return state.mouthOverride; }
   if (state.state === 'speaking') {
@@ -2023,6 +2643,7 @@ function speechTarget(t) {
     // 同一音节内再带元音口型（宽 / 圆），口型和歌词语速、节拍对齐
     const env = singEnvelope(musicNow());
     singWide = env.wide;
+    singAmpNow = env.amp;
     return env.amp;
   }
   singWide = 0;
@@ -2051,7 +2672,7 @@ function animTick(ts) {
   const singing = isSinging();
   const target = speechTarget(t);
   ampCur += (target - ampCur) * Math.min(1, dt * (singing ? 38 : 16));   // 唱歌收放更快，咬字更清楚
-  shapeCur += (singWide - shapeCur) * Math.min(1, dt * 18);
+  shapeCur += (singWide - shapeCur) * Math.min(1, dt * (singing ? 18 : 13));
   if (Math.abs(ampCur - ampShown) > 0.03) {
     ampShown = ampCur;
     avatarWrap.style.setProperty('--amp', ampCur.toFixed(2));
@@ -2059,7 +2680,7 @@ function animTick(ts) {
   }
   if (A3D) {
     A3D.setMouth(ampCur, shapeCur);
-    if (singing) A3D.setBeat(musicNow());
+    if (singing) A3D.setBeat(musicNow(), singAmpNow);
   }
 }
 
@@ -2527,6 +3148,7 @@ function loadSavedPhoto(dataUrl) {
 /* ---------------- 粒子特效 ---------------- */
 const ctx = fx.getContext('2d');
 let particles = [];
+let confetti = [];      // v1.9：放歌时台上飘落的彩带
 let FW = 0, FH = 0;
 let scenesRgb = hexToRgb(SCENES.aurora.color);
 
@@ -2568,6 +3190,18 @@ function initParticles() {
 }
 
 let fxLast = 0;
+function spawnConfetti() {
+  const pal = [SCENES[state.scene].color, SCENES[state.scene].color2, '#ffffff', '#fde68a'];
+  return {
+    x: Math.random() * FW, y: -14,
+    vx: (Math.random() - 0.5) * 46 * (FW / 700 || 1),
+    vy: 46 + Math.random() * 78,
+    w: 4 + Math.random() * 5, h: 2 + Math.random() * 3.4,
+    rot: Math.random() * 6.283, vr: (Math.random() - 0.5) * 7,
+    col: pal[Math.floor(Math.random() * pal.length)],
+    seed: Math.random() * 6.283,
+  };
+}
 function drawFx(ts) {
   requestAnimationFrame(drawFx);
   if (!FW || !FH) return;
@@ -2576,7 +3210,8 @@ function drawFx(ts) {
   scenesRgb = brand;
   ctx.clearRect(0, 0, FW, FH);
   const t = ts * 0.001;
-  const speed = state.state === 'speaking' ? 2.6 : (state.musicActive && state.state === 'idle' ? 1.7 : (state.state === 'thinking' ? 1.3 : 1));
+  const singingNow = isSinging();
+  const speed = state.state === 'speaking' ? 2.6 : (singingNow ? 1.7 : (state.state === 'thinking' ? 1.3 : 1));
   for (let i = 0; i < particles.length; i++) {
     const p = particles[i];
     const dt = Math.min(0.05, (ts - fxLast) / 1000 || 0.016);
@@ -2597,6 +3232,25 @@ function drawFx(ts) {
     ctx.arc(p.x, p.y, p.r * 3.2, 0, Math.PI * 2);
     ctx.fill();
   }
+  /* v1.9：放歌时台上飘彩带（跟着节拍左右打旋，落到底部渐隐） */
+  const cdt = Math.min(0.05, (ts - fxLast) / 1000 || 0.016);
+  if (singingNow && confetti.length < 58 && Math.random() < 0.55) confetti.push(spawnConfetti());
+  for (let i = confetti.length - 1; i >= 0; i--) {
+    const c = confetti[i];
+    c.y += c.vy * cdt;
+    c.x += c.vx * cdt + Math.sin(t * 2.4 + c.seed) * 26 * cdt;
+    c.rot += c.vr * cdt;
+    if (c.y > FH + 18) { confetti.splice(i, 1); continue; }
+    const fade = clamp((FH + 10 - c.y) / (FH * 0.22), 0, 1);
+    ctx.save();
+    ctx.translate(c.x, c.y);
+    ctx.rotate(c.rot);
+    ctx.globalAlpha = 0.82 * fade;
+    ctx.fillStyle = c.col;
+    ctx.fillRect(-c.w / 2, -c.h / 2, c.w, c.h * (0.55 + 0.45 * Math.abs(Math.cos(c.rot * 1.3))));
+    ctx.restore();
+  }
+  ctx.globalAlpha = 1;
   fxLast = ts;
 }
 
@@ -2606,6 +3260,7 @@ function tickClock() {
   clockEl.textContent = String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
   const wd = ['日', '一', '二', '三', '四', '五', '六'][d.getDay()];
   dateEl.textContent = (d.getMonth() + 1) + '月' + d.getDate() + '日 周' + wd;
+  checkMemos();     // v1.9：到点的提醒触发播报
 }
 
 /* ---------------- 交互绑定 ---------------- */
@@ -2628,6 +3283,7 @@ function bindEvents() {
 
   modeSel.addEventListener('change', () => {
     const mode = modeSel.value;
+    PREF.set('mode', mode === 'bridge' ? 'bridge' : 'mock');
     if (mode === 'bridge') {
       bridgeBox.classList.remove('hidden');
       setConn('off', '桥接未连接');
@@ -2646,7 +3302,9 @@ function bindEvents() {
 
   connectBtn.addEventListener('click', () => {
     state.mode = 'bridge';
-    connectBridge(bridgeUrl.value.trim() || 'ws://localhost:8765/ws');
+    const url = bridgeUrl.value.trim() || 'ws://localhost:8765/ws';
+    PREF.set('bridge_url', url);
+    connectBridge(url);
   });
 
   /* 音色 */
@@ -2654,6 +3312,11 @@ function bindEvents() {
     execTool('cabin.set_voice', { voice: voiceSel.value });
   });
   voiceTryBtn.addEventListener('click', previewVoice);
+
+  /* 音量滑杆 & 播报开关（v1.9：自动记忆） */
+  if (voiceVolEl) voiceVolEl.addEventListener('input', () => setVoiceVol(voiceVolEl.value, true));
+  if (musicVolEl) musicVolEl.addEventListener('input', () => setMusicVol(musicVolEl.value, true));
+  ttsChk.addEventListener('change', () => PREF.set('tts', ttsChk.checked ? 1 : 0));
 
   /* 换形象弹窗 */
   openAvatarBtn.addEventListener('click', openAvatarModal);
@@ -2741,8 +3404,20 @@ function init() {
   applyVoice(state.voice, true);
   applyAvatar(savedAvatar, true);
 
-  setScene('aurora', true);
-  setBrightness(100, true);
+  /* v1.9：恢复上次的场景 / 亮度 / 播报开关 / 音量 / 接入方式 / 提醒（全部来自本机存储） */
+  const savedScene = PREF.get('scene', 'aurora');
+  setScene(SCENES[savedScene] ? savedScene : 'aurora', true);
+  setBrightness(PREF.num('brightness', 100, 20, 100), true);
+  if (PREF.get('tts', '1') === '0') ttsChk.checked = false;
+  setVoiceVol(PREF.num('voice_vol', 100, 0, 100), true);
+  setMusicVol(PREF.num('music_vol', 50, 0, 100), true);
+  loadMemos();
+  if (PREF.get('mode', 'mock') === 'bridge') {
+    modeSel.value = 'bridge';
+    bridgeBox.classList.remove('hidden');
+    bridgeUrl.value = PREF.get('bridge_url', bridgeUrl.value) || bridgeUrl.value;
+    setConn('off', '桥接未连接');
+  }
   setEmotion('neutral');
   setState('idle');
   renderVoiceStatus();
@@ -2775,9 +3450,20 @@ function init() {
     VOICES, AVATARS, previewVoice, probeTts, playVoicePack, packOf, stopVoicePlayback,
     extractPalette, syncPreview3D, TTS, localizeReply, flavorReply, splitSpeech, fetchTts,
     musicNow, singEnvelope, buildLyricSchedule, LYRIC_SCHED, VOWEL_TABLE, isSinging,
+    /* v1.9 新增（自检 / 调试） */
+    MUSIC, MUSIC_SONGS, LYRIC_BEAT, setVoiceVol, setMusicVol, parseRemindAt, fireMemo,
+    prevTrack, pauseMusic, resumeMusic, stopMusic, nextTrack, loadFav, checkMemos,
+    getMemos: function () { return MEMOS.slice(); },
     get A3D() { return A3D; }, get PV3D() { return PV3D; },
   };
   window.HoloCabinReady = true;
+
+  /* v1.9 PWA：注册 Service Worker（仅 http / https；file:// 双击打开时跳过） */
+  if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) {
+    window.addEventListener('load', () => {
+      try { navigator.serviceWorker.register('./sw.js').catch(() => { /* 离线缓存注册失败不影响使用 */ }); } catch (e) { /* ignore */ }
+    });
+  }
 }
 
 init();

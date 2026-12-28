@@ -13,6 +13,9 @@
    - v1.7 放歌舞台：singing 时右手持话筒（只在放歌模式出现）贴近嘴边，
      舞台灯/聚光灯/台面光环只在此刻显现；左手空手做舞台手势；
      口型由歌词音节包络驱动，并带元音口型（宽/圆）变化。
+   - v1.9：一拍 0.85s（4 拍 = 一句歌词 3.4s）；舞台加台下观众荧光棒、灯柱跟歌词重音变亮、
+     句尾点头收句 + 句首换气、角色专属舞台动作（猫甩尾 / 宇航员漂浮 / 团子小跳 / 机甲耸肩）；
+     说话也带元音口型（setMouth(amp, wide) 说话同样生效）。
    ============================================================ */
 (function (global) {
 'use strict';
@@ -27,6 +30,7 @@ if (!T) {
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const damp = (cur, to, k, dt) => cur + (to - cur) * (1 - Math.exp(-k * dt));
 const rad = (d) => (d * Math.PI) / 180;
+const BEAT_SEC = 0.85;   // 一拍 0.85s：4 拍 = 一句歌词（3.4s）= 伴奏一小节；与 app.js 的 LYRIC_BEAT 一致
 
 const CAM_PRESET = {
   robot: { dist: 4.55, y: 1.10, ty: 1.02 },
@@ -857,7 +861,7 @@ function create(canvas, opts) {
   const stageG = new T.Group();
   stageG.visible = false;
   scene.add(stageG);
-  const sg = { bars: [], feet: [], spots: [] };
+  const sg = { bars: [], feet: [], spots: [], sticks: [], c1: null, c2: null, hot: null };
   // 台面：光斑圆盘 + 外环 + 外圈细环
   const stDiscMat = new T.MeshBasicMaterial({ color: 0x5eead4, transparent: true, opacity: 0, blending: T.AdditiveBlending, depthWrite: false, side: T.DoubleSide });
   const stDisc = new T.Mesh(new T.CircleGeometry(1.24, 60), stDiscMat);
@@ -908,6 +912,24 @@ function create(canvas, opts) {
     stageG.add(m);
     sg.feet.push({ mesh: m, mat: mat, i: i });
   }
+  // 台下观众荧光棒（两排点阵；只在放歌时显现，随拍左右挥动）
+  // 位置按画布可见范围算过：前排 z=1.72 时可见半宽约 0.62、后排 z=1.22 约 0.72，15 根全落在画面里
+  const stickGeo = new T.CapsuleGeometry(0.02, 0.115, 4, 8);
+  for (let row = 0; row < 2; row++) {
+    const n = row ? 8 : 7;
+    for (let i = 0; i < n; i++) {
+      const bx = (i - (n - 1) / 2) * (row ? 0.165 : 0.185);
+      const by = row ? 0.50 : 0.44;
+      const bz = row ? 1.22 : 1.72;
+      const mat = new T.MeshBasicMaterial({ color: i % 2 ? 0x818cf8 : 0x5eead4, transparent: true, opacity: 0, blending: T.AdditiveBlending, depthWrite: false });
+      const m = new T.Mesh(stickGeo, mat);
+      m.position.set(bx, by, bz);
+      m.rotation.z = i % 2 ? 0.26 : -0.26;
+      m.rotation.x = row ? 0.10 : 0.16;
+      stageG.add(m);
+      sg.sticks.push({ mesh: m, mat: mat, i: i, row: row, bx: bx, by: by, rot: m.rotation.z, ph: i * 0.72 + row * 1.15 });
+    }
+  }
 
   /* 状态 */
   const S = {
@@ -920,6 +942,7 @@ function create(canvas, opts) {
     mouthTarget: 0, mouth: 0,
     mouthWide: 0, mouthWideT: 0,   // 元音口型（+ 展唇 / − 圆唇）
     beatSec: null,                 // 外部传入的节拍时钟（与歌词同步）
+    beatAcc: 0, beatAccT: 0,       // 当前音节重音（驱动灯柱亮度 / 高度）
     theme: { c1: '#5eead4', c2: '#818cf8' },
     preview: !!opts.preview,
     active: true,
@@ -982,6 +1005,9 @@ function create(canvas, opts) {
     sg.spots.forEach((sp, i) => sp.mat.color.copy(i ? c2 : c1));
     sg.bars.forEach((b) => b.mat.color.copy(b.odd ? c2 : c1));
     sg.feet.forEach((f) => f.mat.color.copy(c1));
+    sg.sticks.forEach((s) => s.mat.color.copy((s.i + s.row) % 2 ? c2 : c1));
+    sg.c1 = c1.clone(); sg.c2 = c2.clone();
+    sg.hot = c1.clone().lerp(new T.Color(0xffffff), 0.62);
     if (rig && rig.ctx) {
       rig.ctx.themeMats.forEach((it) => {
         const col = it.role === 1 ? c1 : c2;
@@ -1025,10 +1051,14 @@ function create(canvas, opts) {
     if (singing) {
       /* 放歌舞台：右手持麦贴在嘴边，左手空手做舞台手势，身体随拍律动 */
       const bt = (S.beatSec != null) ? S.beatSec : t;
-      const ph = (bt / 0.94) * Math.PI * 2;
+      const ph = (bt / BEAT_SEC) * Math.PI * 2;
       const s = Math.sin(ph), c = Math.cos(ph);
       const pulse = Math.pow(Math.max(0, s), 2);          // 落拍
-      const lift = 0.5 + 0.5 * Math.sin(ph * 0.25 - 0.6); // 4 拍一循环的乐句手势
+      const lift = 0.5 + 0.5 * Math.sin(ph * 0.25 - 0.6); // 一小节（4 拍 = 一句歌词）一循环的乐句手势
+      /* 一句歌词 3.4s：句尾 0.45s 轻点头收句，句首 0.34s 换气抬胸 */
+      const lineT = ((bt % 3.4) + 3.4) % 3.4;
+      const bow = lineT > 2.95 ? Math.sin(((lineT - 2.95) / 0.45) * Math.PI) : 0;
+      const breath = lineT < 0.34 ? Math.sin((lineT / 0.34) * Math.PI) : 0;
       const mp = (rig && rig.micPose) || { sx: -0.85, sy: 0, sz: -0.15, ex: -2.0, ez: 0 };
       // 持麦手：解出来的姿态 + 随拍轻推轻放（话筒不离开嘴边）
       p.aRsx = mp.sx + 0.030 * s - 0.02 * pulse;
@@ -1059,6 +1089,55 @@ function create(canvas, opts) {
       p.lLk = 0.10 + 0.16 * Math.max(0, s); p.lRk = 0.10 + 0.16 * Math.max(0, -s);
       p.lLhx = -0.04 - 0.05 * Math.max(0, s); p.lRhx = -0.04 - 0.05 * Math.max(0, -s);
       p.tail = 0.5 * s; p.ear = 0.10 * s; p.leaf = 0.26 * s; p.orb = 0.5 + 0.5 * pulse;
+      /* 句尾点头收句 + 句首换气 */
+      p.hRX += 0.17 * bow;
+      p.tRX += 0.055 * bow;
+      p.bRX += 0.03 * bow;
+      p.bY -= 0.03 * bow;
+      p.aLsx += 0.10 * bow;
+      p.tSY += 0.024 * breath;
+      p.bY += 0.014 * breath;
+      p.hRX -= 0.035 * breath;
+
+      /* —— 角色专属舞台风格（v1.9） —— */
+      const who = S.avatar;
+      if (who === 'cat') {
+        /* 喵酱：尾巴大幅甩动、耳朵跟拍抖、腰摆更大 */
+        p.tail = 0.88 * s + 0.12;
+        p.ear = 0.16 * Math.sin(ph * 2);
+        p.bRZ *= 1.28;
+        p.bX *= 1.1;
+      } else if (who === 'astro') {
+        /* 星仔：低重力漂浮——身体上浮、双腿慢悠悠蹬、空手向上飘 */
+        const fl = Math.sin(ph * 0.5);
+        p.bY = 0.05 + 0.035 * pulse + 0.028 * fl + 0.012 * breath;
+        p.bRX = -0.055 + 0.03 * fl;
+        p.lLhx = -0.24 - 0.10 * fl; p.lRhx = -0.24 + 0.10 * fl;
+        p.lLk = 0.34 + 0.20 * fl; p.lRk = 0.34 - 0.20 * fl;
+        p.aLsx = -0.46 - 0.22 * lift;
+        p.aLsy = 0.16;
+        p.aLsz = -(0.78 + 0.52 * lift + 0.12 * s);
+        p.aLex = -(1.12 + 0.32 * Math.sin(ph + 0.8));
+        p.aLRz = -0.2 - 0.15 * lift;
+        p.orb = 0.55 + 0.45 * pulse;
+      } else if (who === 'bun') {
+        /* 团团：落拍小跳（挤压—回弹）+ 叶子甩动 */
+        const hop = Math.pow(Math.max(0, s), 1.5);
+        p.bY = -0.07 + 0.16 * hop + 0.014 * breath;
+        p.tSY = 1 - 0.07 * pulse + 0.055 * hop + 0.02 * breath;
+        p.bZ = 0.06 * Math.sin(ph);
+        p.leaf = 0.55 * s;
+        p.lLk = 0.06 + 0.10 * hop; p.lRk = 0.06 + 0.10 * hop;
+        p.lLhx = -0.03 - 0.03 * hop; p.lRhx = -0.03 - 0.03 * hop;
+        p.aLsz = -(0.45 + 1.0 * lift + 0.16 * s);
+        p.hRX += 0.05 * hop;
+      } else if (who === 'robot') {
+        /* 机甲小智：落拍耸肩 + 机械式头部左右摆（两拍一换） */
+        p.tSY += 0.022 * pulse + 0.018 * breath;
+        p.aLsx -= 0.10 * pulse;
+        p.aLsz *= 1.06;
+        p.hRZ += 0.05 * Math.sin(ph * 0.5);
+      }
       return;
     }
 
@@ -1174,11 +1253,12 @@ function create(canvas, opts) {
         const amp = S.mouth;
         let mx = f.mouthBase.x * (1 + 0.10 * amp);
         let my = f.mouthBase.y * (1 + amp * f.mouthOpen) * f.baseSmile;
-        // 唱歌口型：按音节元音改宽窄（展唇拉宽 / 圆唇收窄并拉高）+ 张得更开
-        if (S.sing > 0.02 && amp > 0.02) {
+        // 元音口型（v1.9 起说话也带）：展唇拉宽 / 圆唇收窄并拉高；唱歌时更夸张
+        const vowel = S.sing > 0.02 ? S.sing : (S.state === 'speaking' ? 0.8 : 0);
+        if (vowel > 0.02 && amp > 0.02) {
           const w = S.mouthWide * amp;
-          mx = f.mouthBase.x * (1 + 0.10 * amp) * (1 + 0.42 * w) * (1 - 0.08 * S.sing * amp);
-          my = f.mouthBase.y * (1 + amp * f.mouthOpen * 1.18) * f.baseSmile * (1 + 0.28 * Math.max(0, -S.mouthWide) * amp);
+          mx = f.mouthBase.x * (1 + 0.10 * amp) * (1 + 0.42 * w * vowel) * (1 - 0.08 * vowel * amp);
+          my = f.mouthBase.y * (1 + amp * f.mouthOpen * (1 + 0.18 * vowel)) * f.baseSmile * (1 + 0.28 * Math.max(0, -S.mouthWide) * amp * vowel);
         }
         if (S.emotion === 'surprised' && amp < 0.12) { mx *= 1.35; my = f.mouthBase.y * 2.1; }
         if (S.emotion === 'happy' && amp < 0.1) { my *= 1.3; }
@@ -1214,9 +1294,10 @@ function create(canvas, opts) {
     S.mouth = damp(S.mouth, S.mouthTarget, S.singing ? 34 : 18, dt);
     // 唱歌：舞台/话筒显现程度 + 元音口型平滑（节拍时钟由外部传入，和歌词对齐）
     S.sing = damp(S.sing, S.singing ? 1 : 0, 7.5, dt);
-    S.mouthWide = damp(S.mouthWide, S.singing ? S.mouthWideT : 0, 15, dt);
+    S.mouthWide = damp(S.mouthWide, (S.singing || S.state === 'speaking') ? S.mouthWideT : 0, 15, dt);
+    S.beatAcc = damp(S.beatAcc, S.singing ? S.beatAccT : 0, 16, dt);
     const beatT = S.singing ? (S.beatSec != null ? S.beatSec : S.t) : S.t;
-    const beatPh = (beatT / 0.94) * Math.PI * 2;
+    const beatPh = (beatT / BEAT_SEC) * Math.PI * 2;
     const beatPulseNow = 0.5 + 0.5 * Math.abs(Math.sin(beatPh));
     // 眨眼
     S.blinkT -= dt;
@@ -1277,16 +1358,27 @@ function create(canvas, opts) {
       stRing2.rotation.z = S.t * 0.2;
       sg.spots[0].mat.opacity = 0.080 * k * breathe * (0.72 + 0.28 * beat);
       sg.spots[1].mat.opacity = 0.080 * k * breathe * (0.72 + 0.28 * Math.sin(beatPh + 1.4));
+      const acc = S.beatAcc;                       // 当前音节重音：灯柱更高更亮、颜色偏亮白
       sg.bars.forEach((b) => {
         const w = 0.5 + 0.5 * Math.sin(beatPh * 0.5 + b.i * 0.72 + S.t * 0.6);
-        const hh = b.h * (0.30 + 0.70 * w) * (0.62 + 0.38 * Math.abs(Math.sin(beatPh * 0.25 + b.i * 0.9)));
+        const hh = b.h * (0.30 + 0.70 * w) * (0.62 + 0.38 * Math.abs(Math.sin(beatPh * 0.25 + b.i * 0.9)))
+          * (1 + 0.55 * acc * (0.55 + 0.45 * Math.sin(b.i * 1.9 + 0.6)));
         b.mesh.scale.y = Math.max(0.02, hh * k);
-        b.mat.opacity = (0.30 + 0.34 * w) * k;
+        b.mat.opacity = (0.30 + 0.34 * w + 0.24 * acc) * k;
+        b.mat.color.copy(b.odd ? sg.c2 : sg.c1);
+        if (acc > 0.01 && sg.hot) b.mat.color.lerp(sg.hot, Math.min(0.75, 0.62 * acc));
       });
       sg.feet.forEach((f) => {
         const w = 0.5 + 0.5 * Math.sin(beatPh - f.i * 0.85);
         f.mesh.scale.setScalar(0.8 + 0.8 * w * (0.6 + 0.4 * beat));
         f.mat.opacity = (0.32 + 0.58 * w) * k;
+      });
+      /* 台下观众荧光棒：左右挥舞 + 随拍点动 */
+      sg.sticks.forEach((s) => {
+        const sw = 0.5 * Math.sin(S.t * 2.3 + s.ph * 1.7) + 0.16 * Math.sin(beatPh + s.ph);
+        s.mesh.rotation.z = s.rot + sw * (0.45 + 0.35 * beat);
+        s.mesh.position.y = s.by + 0.03 * Math.abs(Math.sin(beatPh * 0.5 + s.ph));
+        s.mat.opacity = (0.42 + 0.42 * (0.5 + 0.5 * Math.sin(beatPh + s.ph * 0.9))) * k;
       });
     }
 
@@ -1339,7 +1431,10 @@ function create(canvas, opts) {
       S.mouthTarget = clamp(Number(amp) || 0, 0, 1);
       if (wide != null && isFinite(Number(wide))) S.mouthWideT = clamp(Number(wide), -1, 1);
     },
-    setBeat: function (sec) { S.beatSec = isFinite(Number(sec)) ? Number(sec) : null; },
+    setBeat: function (sec, accent) {
+      S.beatSec = isFinite(Number(sec)) ? Number(sec) : null;
+      if (accent != null && isFinite(Number(accent))) S.beatAccT = clamp(Number(accent), 0, 1);
+    },
     setTheme: function (c1, c2) {
       if (c1) S.theme.c1 = c1;
       if (c2) S.theme.c2 = c2;
@@ -1361,6 +1456,8 @@ function create(canvas, opts) {
       sg.spots.forEach((sp) => { sp.mat.dispose(); sp.geo.dispose(); });
       sg.bars.forEach((b) => { b.mat.dispose(); b.mesh.geometry.dispose(); });
       sg.feet.forEach((f) => { f.mat.dispose(); f.mesh.geometry.dispose(); });
+      sg.sticks.forEach((s) => { s.mat.dispose(); });
+      try { stickGeo.dispose(); } catch (e) { /* ignore */ }
       [ring.geometry, ring2.geometry, disc.geometry, dustGeo].forEach((g) => g.dispose());
       auraTex.dispose();
       renderer.dispose();
@@ -1377,6 +1474,8 @@ function create(canvas, opts) {
           ex: +rig.micPose.ex.toFixed(3), ez: +rig.micPose.ez.toFixed(3),
         } : null,
         beatSec: S.beatSec,
+        beatAcc: +S.beatAcc.toFixed(3),
+        sticks: sg.sticks.length,
         pose: { bY: cur.bY, hRX: cur.hRX, hRZ: cur.hRZ, aRsz: cur.aRsz, aRex: cur.aRex, aLsz: cur.aLsz, aLex: cur.aLex, lLk: cur.lLk, lRk: cur.lRk },
         info: renderer.info && renderer.info.render ? { triangles: renderer.info.render.triangles, calls: renderer.info.render.calls } : null,
         size: [canvas.width, canvas.height],

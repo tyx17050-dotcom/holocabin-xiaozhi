@@ -116,6 +116,50 @@
       "name": "cabin.get_status",
       "description": "读取全息舱当前状态（场景、亮度、当前曲目、表情、语音包、3D 形象），用于回答「现在什么状态」之类的问题。",
       "inputSchema": { "type": "object", "properties": {} }
+    },
+    {
+      "name": "cabin.music.prev",
+      "description": "v1.9：切到上一首歌（单曲列表循环）。用户说「上一首 / 上一曲 / 前一首」时调用。",
+      "inputSchema": { "type": "object", "properties": {} }
+    },
+    {
+      "name": "cabin.set_volume",
+      "description": "v1.9：分别调节人声播报与伴奏合成音量（0-100，立即生效并记到本机）。用户说大声点 / 小声点 / 伴奏小一点 / 人声调到 60 / 音量调到 60（人声 60、伴奏 30）时调用。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "voice": { "type": "integer", "minimum": 0, "maximum": 100, "description": "人声（播报与试听）音量百分比，省略表示不改" },
+          "music": { "type": "integer", "minimum": 0, "maximum": 100, "description": "离线合成伴奏音量百分比，省略表示不改" }
+        }
+      }
+    },
+    {
+      "name": "cabin.save_fav",
+      "description": "v1.9：记住用户的偏好（喜欢的场景 / 曲目），以后说「老样子」就按这个来。用户说「我喜欢月夜」「我最喜欢《星屑电车》」时调用。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "scene": { "type": "string", "enum": ["moon", "aurora", "sakura", "cyber", "sunset"], "description": "喜欢的场景" },
+          "track": { "type": "integer", "minimum": 0, "maximum": 2, "description": "喜欢的曲目序号：0=玻璃海, 1=星屑电车, 2=凌晨四点的风" }
+        }
+      }
+    },
+    {
+      "name": "cabin.memo.add",
+      "description": "v1.9：记一条提醒 / 备忘，存到本机；页面开着时到点会用语音 + 气泡播报。用户说「提醒我 1 分钟后喝水」「记一下买牛奶」「明天早上 8 点提醒我开会」时调用。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "text": { "type": "string", "description": "要提醒的事（不超过 80 字）" },
+          "at": { "type": "integer", "description": "触发时间（毫秒时间戳）；只记不提醒时省略" }
+        },
+        "required": ["text"]
+      }
+    },
+    {
+      "name": "cabin.memo.clear",
+      "description": "v1.9：清空所有还没触发的提醒。用户说「清空提醒 / 取消所有提醒」时调用。",
+      "inputSchema": { "type": "object", "properties": {} }
     }
   ]
 }

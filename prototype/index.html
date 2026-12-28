@@ -2,8 +2,17 @@
 <html lang="zh-CN">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <title>全息舱 × 小智 · 交互原型</title>
+<meta name="theme-color" content="#070b18">
+<meta name="description" content="全息舱 × 小智 AI 交互原型：全身 3D 形象、15 款神经网络语音包、放歌舞台与实时伴奏、口型随说话与歌词同步。">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" type="image/png" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/icon-180.png">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="小智全息舱">
 <link rel="stylesheet" href="styles.css">
 </head>
 <body data-state="idle" data-scene="aurora" data-emotion="neutral">
@@ -19,7 +28,7 @@
     </div>
     <div class="topbar-right">
       <span class="conn-chip" id="connChip"><i></i><span id="connText">本地演示模式</span></span>
-      <span class="ver">v1.8 · prototype</span>
+      <span class="ver">v1.9 · prototype</span>
     </div>
   </header>
 
@@ -209,11 +218,26 @@
         </div>
       </div>
 
+      <!-- 音量（v1.9）：人声 / 伴奏分开调，自动记住 -->
+      <div class="mix-row" aria-label="音量调节">
+        <label class="mix-item" for="voiceVol" title="小智说话 / 唱歌 / 试听的响度">
+          <span class="mix-k">人声</span>
+          <input type="range" id="voiceVol" min="0" max="100" step="1" value="100" aria-label="人声音量">
+          <b id="voiceVolTxt">100</b>
+        </label>
+        <label class="mix-item" for="musicVol" title="放歌时伴奏的响度（WebAudio 实时合成，离线可用）">
+          <span class="mix-k">伴奏</span>
+          <input type="range" id="musicVol" min="0" max="100" step="1" value="50" aria-label="伴奏音量">
+          <b id="musicVolTxt">50</b>
+        </label>
+      </div>
+
       <div class="chat" id="chat" aria-live="polite"></div>
 
       <div class="quick-row" id="quickRow">
         <button class="chip" data-say="你好小智">你好小智</button>
         <button class="chip" data-say="放首歌">放首歌</button>
+        <button class="chip" data-say="再来一遍">再来一遍</button>
         <button class="chip" data-say="换成极光场景">极光场景</button>
         <button class="chip" data-say="换成樱云场景">樱云场景</button>
         <button class="chip" data-say="调暗一点">调暗一点</button>
@@ -224,6 +248,7 @@
         <button class="chip" data-say="用川渝话跟我说两句">川渝话</button>
         <button class="chip" data-say="用粤语跟我说两句">粤语</button>
         <button class="chip" data-say="换成喵酱">喵酱形象</button>
+        <button class="chip" data-say="1 分钟后提醒我喝水">提醒喝水</button>
         <button class="chip" data-say="待机">待机</button>
       </div>
 
@@ -246,7 +271,7 @@
         <button class="send-btn" type="submit">发送</button>
       </form>
 
-      <div class="panel-foot" id="panelFoot">提示：点「试听」播放当前语音包的真实样音（离线可用）；回复的播报与文字都跟着当前语音包走（方言包会切换成对应方言说法），且按情绪带语气（音调 / 音量 / 句尾口气 + 整句自然连读）；说「放首歌」进入放歌模式，小智会举起话筒站上舞台（话筒和舞台灯只在放歌时出现），口型按歌词逐字开合。回复默认整句合成，与试听共用同一条人声处理链（更接近真人、没有拼接感）；若状态行显示「引擎未启动」，回复会退化为系统语音、音色与试听不同——运行 <code>bridge/server.py</code> 后几秒自动连上。语音输入需 Chrome / Edge 并允许麦克风。</div>
+      <div class="panel-foot" id="panelFoot">提示：点「试听」播放当前语音包样音（离线可用）；回复的播报与文字跟着语音包和情绪走，与试听共用同一条人声处理链。说「放首歌」进入放歌舞台——右手持麦演唱、左手递歌，<b>伴奏由浏览器实时合成</b>（3 首各一套编曲，离线可用），口型按歌词逐字开合；「人声 / 伴奏」滑杆可分别调音量。还能说「再来一遍」「上一首」「大声点」「我喜欢月夜」「1 分钟后提醒我喝水」；场景、亮度、音量、播报开关都会记住。若状态行显示「引擎未启动」，回复会退化为系统语音——运行 <code>bridge/server.py</code> 后几秒自动连上。手机 / 电脑浏览器可「添加到主屏幕」离线打开。</div>
     </aside>
   </main>
 </div>
