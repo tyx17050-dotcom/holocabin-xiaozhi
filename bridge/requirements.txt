@@ -1,0 +1,2 @@
+websockets>=12,<16
+edge-tts>=7.0

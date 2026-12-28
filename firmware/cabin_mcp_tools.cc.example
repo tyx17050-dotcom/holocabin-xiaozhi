@@ -1,0 +1,113 @@
+// ============================================================================
+// 全息舱 × 小智 · 设备端 MCP 工具注册示例（xiaozhi-esp32 固件片段）
+// ----------------------------------------------------------------------------
+// 思路：让大模型能直接「看见」并控制全息舱的显示能力。
+//   LLM → 云端/设备端 MCP tools/call(cabin.xxx)
+//       → 下面这些回调 → CabinLink 把 JSON 行发给渲染端（串口 / Wi-Fi / HTTP）
+//       → 渲染端执行并回 ACK → 回调返回 true
+//
+// 放置位置：在你为「全息舱」新建的 board 目录（main/boards/<your-board>/）里
+//           调用 InitializeCabinTools()，并把 cabin_link.h/.cc 加入构建。
+// 注意：以下代码是集成骨架，函数名参考 xiaozhi-esp32 v2.x 的 McpServer 接口
+//       （McpServer::AddTool / PropertyList / Property / ReturnValue），
+//       实际接入时请对照你使用的固件版本校准头文件与命名空间。
+// ============================================================================
+#include <string>
+
+#include "mcp_server.h"
+#include "cabin_link.h"  // 你的转发实现：把一条 JSON 发给渲染端
+
+namespace {
+
+// 把工具调用转发给全息舱渲染端。name 用 cabin.* 前缀，args_json 为已序列化的参数。
+bool SendToCabin(const std::string& name, const std::string& args_json) {
+    std::string line = "{\"type\":\"tool\",\"name\":\"" + name + "\",\"args\":" + args_json + "}";
+    // CabinLink 可以是 UART 行协议、TCP、或直接 HTTP POST 到 bridge 的 /tool
+    return CabinLink::GetInstance().SendLine(line);
+}
+
+std::string JsonString(const std::string& key, const std::string& value) {
+    // 简化版，仅示意；生产请用 cJSON / nlohmann::json 生成合法 JSON
+    return "{\"" + key + "\":\"" + value + "\"}";
+}
+
+}  // namespace
+
+void InitializeCabinTools() {
+    auto& mcp = McpServer::GetInstance();
+
+    // 1) 切换场景：moon / aurora / sakura / cyber / sunset
+    mcp.AddTool(
+        "cabin.set_scene",
+        "切换全息舱内的光影场景。当用户想换氛围、换主题色或提到极光/月夜/樱云/赛博/余晖时调用。",
+        PropertyList({
+            Property("scene", kPropertyTypeString, std::string("aurora")),
+        }),
+        [](const PropertyList& p) -> ReturnValue {
+            const std::string scene = p["scene"].value<std::string>();
+            return SendToCabin("cabin.set_scene", JsonString("scene", scene));
+        });
+
+    // 2) 表情：neutral / happy / sad / surprised / thinking / sleepy
+    mcp.AddTool(
+        "cabin.set_emotion",
+        "设置全息舱里小智形象的表情。用户要求换表情或情绪变化明显时调用。",
+        PropertyList({
+            Property("emotion", kPropertyTypeString, std::string("neutral")),
+        }),
+        [](const PropertyList& p) -> ReturnValue {
+            return SendToCabin("cabin.set_emotion",
+                               JsonString("emotion", p["emotion"].value<std::string>()));
+        });
+
+    // 3) 亮度：20 ~ 100
+    mcp.AddTool(
+        "cabin.set_brightness",
+        "调节全息投影亮度（20-100）。用户说太亮/太暗/调暗一点/亮一点时调用。",
+        PropertyList({
+            Property("value", kPropertyTypeInteger, 20, 100),
+        }),
+        [](const PropertyList& p) -> ReturnValue {
+            int v = p["value"].value<int>();
+            if (v < 20) v = 20;
+            if (v > 100) v = 100;
+            return SendToCabin("cabin.set_brightness", "{\"value\":" + std::to_string(v) + "}");
+        });
+
+    // 4) 播放舱内歌单：0=玻璃海(月夜) 1=星屑电车(赛博) 2=凌晨四点的风(余晖)
+    mcp.AddTool(
+        "cabin.music.play",
+        "播放舱内歌单（透明屏悬浮歌词）。曲目：0=《玻璃海》(月夜)，1=《星屑电车》(赛博)，2=《凌晨四点的风》(余晖)。",
+        PropertyList({
+            Property("track", kPropertyTypeInteger, 0, 2),
+        }),
+        [](const PropertyList& p) -> ReturnValue {
+            int track = p["track"].value<int>();
+            return SendToCabin("cabin.music.play", "{\"track\":" + std::to_string(track) + "}");
+        });
+
+    // 5) 暂停 / 继续 / 下一首 / 停止
+    mcp.AddTool("cabin.music.pause", "暂停当前播放的舱内音乐。", PropertyList(),
+                [](const PropertyList&) -> ReturnValue { return SendToCabin("cabin.music.pause", "{}"); });
+    mcp.AddTool("cabin.music.resume", "继续播放被暂停的舱内音乐。", PropertyList(),
+                [](const PropertyList&) -> ReturnValue { return SendToCabin("cabin.music.resume", "{}"); });
+    mcp.AddTool("cabin.music.next", "切换到下一首舱内音乐。", PropertyList(),
+                [](const PropertyList&) -> ReturnValue { return SendToCabin("cabin.music.next", "{}"); });
+    mcp.AddTool("cabin.music.stop", "停止播放并关闭歌词层。", PropertyList(),
+                [](const PropertyList&) -> ReturnValue { return SendToCabin("cabin.music.stop", "{}"); });
+
+    // 6) 模式：idle=待机  sleep=休眠（变暗 + Zzz）
+    mcp.AddTool(
+        "cabin.set_mode",
+        "切换全息舱模式：sleep=休眠，idle=待机唤醒。用户说待机/睡觉/晚安时调用 sleep。",
+        PropertyList({
+            Property("mode", kPropertyTypeString, std::string("idle")),
+        }),
+        [](const PropertyList& p) -> ReturnValue {
+            return SendToCabin("cabin.set_mode", JsonString("mode", p["mode"].value<std::string>()));
+        });
+
+    // 7) 状态查询
+    mcp.AddTool("cabin.get_status", "读取全息舱当前状态（场景/亮度/曲目/表情）。", PropertyList(),
+                [](const PropertyList&) -> ReturnValue { return SendToCabin("cabin.get_status", "{}"); });
+}

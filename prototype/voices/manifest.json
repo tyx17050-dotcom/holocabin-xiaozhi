@@ -1,0 +1,173 @@
+{
+  "engine": "edge-tts (Microsoft Neural)",
+  "version": "v1.8",
+  "packs": {
+    "xiaozhi": {
+      "name": "小智 · 元气少年",
+      "group": "mandarin",
+      "region": "普通话",
+      "engine": "zh-CN-YunxiNeural",
+      "rate": "+6%",
+      "pitch": "+2Hz",
+      "dyn": 1.0,
+      "sample": "你好呀，我是小智！今天的全息舱，想听点什么？我住在这里，随时等你开口。",
+      "file": "xiaozhi.mp3"
+    },
+    "nuan": {
+      "name": "小暖 · 温柔姐姐",
+      "group": "mandarin",
+      "region": "普通话",
+      "engine": "zh-CN-XiaoxiaoNeural",
+      "rate": "-4%",
+      "pitch": "-2Hz",
+      "dyn": 0.8,
+      "sample": "晚上好呀，累了一天吧。把灯调暗一点，我陪你听首歌，慢慢说说话。",
+      "file": "nuan.mp3"
+    },
+    "che": {
+      "name": "小澈 · 磁性男声",
+      "group": "mandarin",
+      "region": "普通话",
+      "engine": "zh-CN-YunyangNeural",
+      "rate": "-10%",
+      "pitch": "-10Hz",
+      "dyn": 0.6,
+      "sample": "这里是全息舱电台，我是小澈。今晚的夜色很安静，只放你喜欢的歌。",
+      "file": "che.mp3"
+    },
+    "nuo": {
+      "name": "小糯 · 软萌童声",
+      "group": "mandarin",
+      "region": "普通话",
+      "engine": "zh-CN-YunxiaNeural",
+      "rate": "+4%",
+      "pitch": "+6Hz",
+      "dyn": 1.15,
+      "sample": "嘿嘿，我是小糯！今天也要开开心心的呀，要听我唱首歌吗？",
+      "file": "nuo.mp3"
+    },
+    "ye": {
+      "name": "小夜 · 深夜电台",
+      "group": "mandarin",
+      "region": "普通话",
+      "engine": "zh-CN-YunjianNeural",
+      "rate": "-18%",
+      "pitch": "-14Hz",
+      "dyn": 0.5,
+      "sample": "夜深了，把音量调小一点。剩下的故事，就交给歌词吧。",
+      "file": "ye.mp3"
+    },
+    "ran": {
+      "name": "小燃 · 热血少年",
+      "group": "mandarin",
+      "region": "普通话",
+      "engine": "zh-CN-YunjianNeural",
+      "rate": "+14%",
+      "pitch": "+8Hz",
+      "dyn": 1.3,
+      "sample": "嘿！我是小燃！能量满格！来一首最带劲的歌，把音量开到最大吧！",
+      "file": "ran.mp3"
+    },
+    "xiaoyi": {
+      "name": "小艺 · 活泼少女",
+      "group": "mandarin",
+      "region": "普通话",
+      "engine": "zh-CN-XiaoyiNeural",
+      "rate": "+2%",
+      "pitch": "+4Hz",
+      "dyn": 1.15,
+      "sample": "嗨，我是小艺！今天想听歌、聊天，还是让我陪你玩点好玩的？说一声就行～",
+      "file": "xiaoyi.mp3"
+    },
+    "xiaobei": {
+      "name": "晓北 · 东北话",
+      "group": "dialect",
+      "region": "东北",
+      "engine": "zh-CN-liaoning-XiaobeiNeural",
+      "rate": "+0%",
+      "pitch": "+0Hz",
+      "dyn": 1.2,
+      "sample": "哎呀妈呀，你可算来啦！外头贼拉冷，快进屋暖和暖和，咱俩唠会儿嗑呗！",
+      "file": "xiaobei.mp3"
+    },
+    "xiaoni": {
+      "name": "晓妮 · 陕西话",
+      "group": "dialect",
+      "region": "陕西",
+      "engine": "zh-CN-shaanxi-XiaoniNeural",
+      "rate": "+0%",
+      "pitch": "+0Hz",
+      "dyn": 1.0,
+      "sample": "你吃咧没？今儿个天儿美得很，咱出去转一圈儿，咥碗面咋样？",
+      "file": "xiaoni.mp3"
+    },
+    "xiaoman": {
+      "name": "晓曼 · 粤语",
+      "group": "dialect",
+      "region": "粤语",
+      "engine": "zh-HK-HiuMaanNeural",
+      "rate": "+0%",
+      "pitch": "+0Hz",
+      "dyn": 0.85,
+      "sample": "你好呀，我係曉曼。今日過得點樣呀？想聽首歌，定係同我傾下偈？",
+      "file": "xiaoman.mp3"
+    },
+    "wanlung": {
+      "name": "云龙 · 粤语男声",
+      "group": "dialect",
+      "region": "粤语",
+      "engine": "zh-HK-WanLungNeural",
+      "rate": "-2%",
+      "pitch": "-2Hz",
+      "dyn": 0.75,
+      "sample": "哈囉，我係雲龍。今晚咁靜，不如我陪你聽首歌，慢慢傾下計。",
+      "file": "wanlung.mp3"
+    },
+    "chuange": {
+      "name": "川哥 · 川渝话",
+      "group": "dialect",
+      "region": "川渝",
+      "engine": "zh-CN-YunjianNeural",
+      "rate": "-6%",
+      "pitch": "-4Hz",
+      "dyn": 1.1,
+      "sample": "兄弟，我是川哥！莫慌，有啥子事慢慢说。听歌、换场景、摆龙门阵，我陪你，巴适得板！",
+      "file": "chuange.mp3",
+      "note": "Edge 暂无成都口音发音人：本包用川渝方言台词 + 川普韵律"
+    },
+    "yaomei": {
+      "name": "幺妹 · 川渝话",
+      "group": "dialect",
+      "region": "川渝",
+      "engine": "zh-CN-XiaoyiNeural",
+      "rate": "+2%",
+      "pitch": "+2Hz",
+      "dyn": 1.15,
+      "sample": "哎呀，你啷个才来嘛！我是幺妹，今天想听点啥子？要得，你说一声，我陪你摆龙门阵哈。",
+      "file": "yaomei.mp3",
+      "note": "Edge 暂无成都口音发音人：本包用川渝方言台词 + 川普韵律"
+    },
+    "xiaozhen": {
+      "name": "晓臻 · 台湾腔",
+      "group": "dialect",
+      "region": "台湾",
+      "engine": "zh-TW-HsiaoChenNeural",
+      "rate": "+2%",
+      "pitch": "+2Hz",
+      "dyn": 0.95,
+      "sample": "嗨～我是曉臻！今天過得怎麼樣呀？要不要一起聊聊天、聽首歌呢？",
+      "file": "xiaozhen.mp3"
+    },
+    "yunjhe": {
+      "name": "云哲 · 台湾腔男声",
+      "group": "dialect",
+      "region": "台湾",
+      "engine": "zh-TW-YunJheNeural",
+      "rate": "+0%",
+      "pitch": "+0Hz",
+      "dyn": 0.85,
+      "sample": "哈囉，我是雲哲。今天天氣超好的耶，要不要出去走走呀？",
+      "file": "yunjhe.mp3"
+    }
+  }
+}

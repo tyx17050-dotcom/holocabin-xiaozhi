@@ -1,0 +1,318 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>全息舱 × 小智 · 交互原型</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body data-state="idle" data-scene="aurora" data-emotion="neutral">
+
+<div id="app">
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true">◈</span>
+      <div class="brand-text">
+        <h1>HOLOCAB <em>×</em> 小智</h1>
+        <p>全息舱 · AI 语音伴侣 交互原型</p>
+      </div>
+    </div>
+    <div class="topbar-right">
+      <span class="conn-chip" id="connChip"><i></i><span id="connText">本地演示模式</span></span>
+      <span class="ver">v1.8 · prototype</span>
+    </div>
+  </header>
+
+  <main>
+    <!-- ============ 左：全息舱舞台 ============ -->
+    <section class="stage" id="stage" aria-label="全息舱舞台">
+      <div class="bg-grid" aria-hidden="true"></div>
+      <div class="beam" aria-hidden="true"></div>
+      <div class="floor-glow" aria-hidden="true"></div>
+
+      <div class="cabin-frame" aria-hidden="true">
+        <i class="c tl"></i><i class="c tr"></i><i class="c bl"></i><i class="c br"></i>
+        <div class="topbar-light"><span></span></div>
+        <div class="pillar left"></div>
+        <div class="pillar right"></div>
+      </div>
+
+      <div class="scene-chip">场景 · <b id="sceneName">极光</b></div>
+      <div class="stage-meta">HOLO-CABIN // 1920×1200 // <span id="stateMeta">IDLE</span> // 亮度 <span id="brightMeta">100</span>%</div>
+
+      <canvas id="fx" aria-hidden="true"></canvas>
+
+      <!-- 待机 HUD -->
+      <div class="idle-hud" id="idleHud">
+        <div class="clock" id="clock">23:41</div>
+        <div class="date" id="date">12月28日 周一</div>
+        <div class="hud-chips">
+          <span>室内 23°C</span><span>湿度 48%</span><span>空气 优</span>
+        </div>
+        <p class="hud-hint">说一句「你好小智」，或点击右侧指令开始</p>
+      </div>
+
+      <!-- 全息形象（全身 3D） -->
+      <div class="avatar-wrap" id="avatarWrap">
+        <div class="orbit o1" aria-hidden="true"></div>
+        <div class="orbit o2" aria-hidden="true"></div>
+        <div class="holo-avatar" id="holoAvatar" data-avatar="robot">
+          <!-- 全身 3D 角色（three.js）：内置 4 个角色 + 照片生成全身人形 -->
+          <canvas class="avatar-3d" id="avatar3d" aria-hidden="true"></canvas>
+          <div class="avatar-scan" aria-hidden="true"></div>
+          <!-- 唱歌时上飘的音符（3D 画布之上的 CSS 层） -->
+          <i class="note n1" aria-hidden="true">♪</i><i class="note n2" aria-hidden="true">♫</i>
+          <i class="note n3" aria-hidden="true">♪</i><i class="note n4" aria-hidden="true">♬</i>
+
+          <!-- 无 WebGL 时的降级形象（旧版 SVG / CSS rig） -->
+          <div class="avatar-fallback" id="avatarFallback" aria-hidden="true">
+            <svg class="avatar-svg" id="robotSvg" viewBox="0 0 200 220">
+              <defs>
+                <linearGradient id="holoGrad" x1="0" y1="0" x2="1" y2="1">
+                  <stop class="s1" offset="0%"/>
+                  <stop class="s2" offset="100%"/>
+                </linearGradient>
+              </defs>
+              <g class="shell-g">
+                <path class="shell" d="M100 36 C128 36 146 56 146 86 L146 118 C146 154 126 180 100 180 C74 180 54 154 54 118 L54 86 C54 56 72 36 100 36 Z"/>
+                <line class="antenna-stem" x1="100" y1="36" x2="100" y2="22"/>
+                <circle class="antenna-dot" cx="100" cy="18" r="5"/>
+              </g>
+              <g class="face">
+                <path class="eye" id="eyeL" d=""/>
+                <path class="eye" id="eyeR" d=""/>
+                <path class="mouth" id="mouth" d=""/>
+                <circle class="cheek" cx="66" cy="130" r="9"/>
+                <circle class="cheek" cx="134" cy="130" r="9"/>
+              </g>
+              <g class="zzz">
+                <text x="148" y="54">z</text><text x="162" y="38">z</text><text x="174" y="24">Z</text>
+              </g>
+            </svg>
+            <i class="bot-hand l" aria-hidden="true"></i>
+            <i class="bot-hand r" aria-hidden="true"></i>
+
+            <div class="rig-avatar" id="rigAvatar" data-shape="cat">
+              <div class="rig">
+                <div class="rig-sway">
+                  <i class="rig-leg l"></i><i class="rig-leg r"></i>
+                  <div class="rig-body"><i class="rig-belly"></i></div>
+                  <div class="rig-arm l"><i class="rig-hand"></i></div>
+                  <div class="rig-arm r"><i class="rig-hand"></i></div>
+                  <div class="rig-head" id="rigHead">
+                    <div class="head-ball">
+                      <canvas class="head-photo" id="headPhoto" width="440" height="440"></canvas>
+                      <i class="head-shine"></i>
+                      <svg class="head-face" viewBox="0 0 200 200">
+                        <path class="eye" id="rigEyeL" d=""/>
+                        <path class="eye" id="rigEyeR" d=""/>
+                        <circle class="cheek c1" cx="50" cy="116" r="12"/>
+                        <circle class="cheek c2" cx="150" cy="116" r="12"/>
+                        <path class="smile" id="rigSmile" d=""/>
+                        <ellipse class="m-open" id="rigMouth" cx="100" cy="128" rx="17" ry="14"/>
+                      </svg>
+                      <i class="mouth-hole" id="mouthHole"></i>
+                    </div>
+                    <i class="ear l"></i><i class="ear r"></i>
+                    <i class="acc-leaf"></i>
+                    <div class="acc-visor"></div>
+                    <i class="acc-antenna"></i>
+                  </div>
+                </div>
+              </div>
+              <i class="note n1">♪</i><i class="note n2">♫</i><i class="note n3">♪</i><i class="note n4">♬</i>
+            </div>
+          </div>
+        </div>
+        <div class="holo-base" aria-hidden="true"></div>
+        <div class="zzz-overlay" id="zzzOverlay" aria-hidden="true"><span>z</span><span>z</span><span>Z</span></div>
+      </div>
+
+      <!-- 对话气泡 -->
+      <div class="bubble" id="bubble" role="status" aria-live="polite">
+        <span class="bubble-tag" id="bubbleTag">小智</span>
+        <span class="bubble-text" id="bubbleText"></span>
+      </div>
+
+      <!-- 歌词层 -->
+      <div class="lyrics" id="lyricsLayer" aria-hidden="true">
+        <div class="lyric-line prev" id="lyPrev"></div>
+        <div class="lyric-line cur">
+          <span class="ly-base" id="lyCurBase"></span>
+          <span class="ly-fill" id="lyCurFill"></span>
+        </div>
+        <div class="lyric-line next" id="lyNext"></div>
+        <div class="lyric-paused" id="lyPaused">已暂停</div>
+      </div>
+
+      <!-- 休眠遮罩 -->
+      <div class="sleep-veil" aria-hidden="true"></div>
+
+      <!-- 底部波形 Dock -->
+      <div class="dock">
+        <div class="dock-info">
+          <span class="eq-dot" aria-hidden="true"></span>
+          <div>
+            <div class="track-title" id="trackTitle">舱内歌单 · 待播放</div>
+            <div class="track-sub" id="trackSub">小智 · 全息舱原创词</div>
+          </div>
+        </div>
+        <div class="wave" id="wave" aria-hidden="true"></div>
+        <div class="track-time" id="trackTime">00:00</div>
+      </div>
+    </section>
+
+    <!-- ============ 右：小智控制台 ============ -->
+    <aside class="panel" aria-label="小智控制台">
+      <div class="panel-head">
+        <div class="panel-title">
+          <span class="status-dot" aria-hidden="true"></span>
+          <h2>小智控制台</h2>
+          <span class="state-pill" id="statePill">待机</span>
+        </div>
+        <button class="ghost-btn" id="demoBtn" title="按顺序自动执行一组指令">▶ 自动演示</button>
+      </div>
+
+      <!-- 角色 / 音色 -->
+      <div class="cast-bar">
+        <button type="button" class="cast-char" id="openAvatarBtn" title="更换小智的形象（内置角色 / 上传照片生成 3D）">
+          <span class="cast-thumb" id="castThumb">🤖</span>
+          <span class="cast-meta">
+            <b id="avatarNameTxt">小智 · 原版机器人</b>
+            <i>点此换形象 · 支持照片生成 3D</i>
+          </span>
+          <span class="cast-arrow" aria-hidden="true">›</span>
+        </button>
+        <div class="cast-voice">
+          <div class="cv-row">
+            <label for="voiceSel">语音包</label>
+            <select id="voiceSel" title="选择一个真实神经网络语音包（普通话 / 方言）"></select>
+            <button type="button" class="ghost-btn" id="voiceTryBtn" title="用当前语音包的真实样音试听一句">▶ 试听</button>
+          </div>
+          <div class="voice-status" id="voiceStatusRow" title="语音包引擎：桥接服务提供实时合成；离线时仍可试听预生成的样音">
+            <i class="vs-dot" id="voiceDot"></i><span id="voiceEngine">正在检测语音包引擎…</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="conn-row">
+        <div class="conn-line">
+          <label for="modeSel">接入</label>
+          <select id="modeSel" title="选择小智大脑的接入方式">
+            <option value="mock">本地演示（内置大脑）</option>
+            <option value="bridge">桥接服务（WebSocket）</option>
+          </select>
+        </div>
+        <div class="conn-bridge hidden" id="bridgeBox">
+          <input id="bridgeUrl" class="url-input" value="ws://localhost:8765/ws" spellcheck="false" aria-label="桥接地址">
+          <button type="button" class="ghost-btn" id="connectBtn">连接</button>
+        </div>
+      </div>
+
+      <div class="chat" id="chat" aria-live="polite"></div>
+
+      <div class="quick-row" id="quickRow">
+        <button class="chip" data-say="你好小智">你好小智</button>
+        <button class="chip" data-say="放首歌">放首歌</button>
+        <button class="chip" data-say="换成极光场景">极光场景</button>
+        <button class="chip" data-say="换成樱云场景">樱云场景</button>
+        <button class="chip" data-say="调暗一点">调暗一点</button>
+        <button class="chip" data-say="讲个笑话">讲个笑话</button>
+        <button class="chip" data-say="现在几点">现在几点</button>
+        <button class="chip" data-say="换成小暖的声音">换小暖语音包</button>
+        <button class="chip" data-say="用东北话跟我唠两句">东北话</button>
+        <button class="chip" data-say="用川渝话跟我说两句">川渝话</button>
+        <button class="chip" data-say="用粤语跟我说两句">粤语</button>
+        <button class="chip" data-say="换成喵酱">喵酱形象</button>
+        <button class="chip" data-say="待机">待机</button>
+      </div>
+
+      <div class="mcp-box">
+        <div class="mcp-head">
+          <span><i class="mcp-dot" aria-hidden="true"></i> MCP 工具调用</span>
+          <span class="mcp-count" id="toolCount">0</span>
+        </div>
+        <div class="mcp-log" id="toolLog">
+          <div class="mcp-empty">等待小智调用 <code>cabin.*</code> 工具…</div>
+        </div>
+      </div>
+
+      <form class="composer" id="composer" autocomplete="off">
+        <button type="button" class="icon-btn" id="micBtn" title="点击说话（Chrome / Edge）" aria-label="语音输入">
+          <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M12 14a3 3 0 0 0 3-3V6a3 3 0 1 0-6 0v5a3 3 0 0 0 3 3Zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-3.08A7 7 0 0 0 19 11h-2Z" fill="currentColor"/></svg>
+        </button>
+        <input id="input" placeholder="输入指令，或点击麦克风说话…" aria-label="输入指令">
+        <label class="tts-toggle" title="小智回复是否语音播报"><input type="checkbox" id="ttsChk" checked><span>播报</span></label>
+        <button class="send-btn" type="submit">发送</button>
+      </form>
+
+      <div class="panel-foot" id="panelFoot">提示：点「试听」播放当前语音包的真实样音（离线可用）；回复的播报与文字都跟着当前语音包走（方言包会切换成对应方言说法），且按情绪带语气（音调 / 音量 / 句尾口气 + 整句自然连读）；说「放首歌」进入放歌模式，小智会举起话筒站上舞台（话筒和舞台灯只在放歌时出现），口型按歌词逐字开合。回复默认整句合成，与试听共用同一条人声处理链（更接近真人、没有拼接感）；若状态行显示「引擎未启动」，回复会退化为系统语音、音色与试听不同——运行 <code>bridge/server.py</code> 后几秒自动连上。语音输入需 Chrome / Edge 并允许麦克风。</div>
+    </aside>
+  </main>
+</div>
+
+<!-- ============ 换形象弹窗 ============ -->
+<div class="modal-mask hidden" id="avatarModal" role="dialog" aria-modal="true" aria-labelledby="avatarModalTitle">
+  <div class="modal">
+    <div class="modal-head">
+      <div>
+        <h3 id="avatarModalTitle">更换小智的全身 3D 形象</h3>
+        <p>选一个内置全身 3D 角色，或上传一张照片生成「会说话、会唱歌、会跳舞」的全身 3D 人形</p>
+      </div>
+      <button type="button" class="modal-x" id="avatarClose" aria-label="关闭">✕</button>
+    </div>
+    <div class="modal-body">
+      <div class="preview-stage">
+        <div class="pv-canvas-box">
+          <canvas id="preview3d"></canvas>
+          <span class="pv-badge">全身 3D 实时预览</span>
+        </div>
+        <div class="pv-info">
+          <b id="pvName">小智 · 原版机器人</b>
+          <p id="pvDesc">完整的全身角色：头、躯干、双臂、双腿都能动。</p>
+          <ul class="pv-tips">
+            <li>说话：点头 + 双手比划 + 口型跟随</li>
+            <li>唱歌：随节拍左右摇摆、交替举手、踏步</li>
+            <li>聆听：歪头把手放到耳边；思考：托腮</li>
+            <li>照片：自动提取发色 / 衣色，生成全身 3D 人形</li>
+          </ul>
+        </div>
+      </div>
+      <div class="avatar-grid" id="avatarGrid"></div>
+      <div class="photo-pane">
+        <label class="dropzone" id="photoDrop">
+          <input type="file" id="photoFile" accept="image/*" hidden>
+          <span class="dz-icon" aria-hidden="true">＋</span>
+          <b>上传照片生成 3D 形象</b>
+          <i>点击选择，或把照片拖到这里 · 建议正脸、背景干净，效果最好</i>
+        </label>
+        <div class="photo-opts">
+          <label class="photo-opt"><input type="checkbox" id="photoCutout" checked> 自动抠除纯色背景</label>
+          <span class="photo-cut-info" id="photoCutInfo"></span>
+        </div>
+        <div class="photo-preview hidden" id="photoPreviewBox">
+          <canvas id="photoPreview" width="240" height="240"></canvas>
+          <div class="pp-meta">
+            <b>照片贴片已生成</b>
+            <span>左侧为面部球面贴片；上方预览会把它贴到全身 3D 人形上，并从照片里自动提取发色、衣色。</span>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="modal-foot">
+      <span class="modal-hint" id="avatarHint">当前：小智 · 原版机器人</span>
+      <div class="modal-actions">
+        <button type="button" class="ghost-btn" id="avatarCancel">取消</button>
+        <button type="button" class="send-btn" id="avatarApply">应用形象</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast" role="alert"></div>
+
+<script src="vendor/three.min.js"></script>
+<script src="avatar3d.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

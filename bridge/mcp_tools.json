@@ -1,0 +1,121 @@
+{
+  "tools": [
+    {
+      "name": "cabin.set_scene",
+      "description": "切换全息舱内的光影场景（舱体背景光与氛围色）。当用户想换氛围、换主题、换颜色或提到极光/月夜/樱云/赛博/余晖时调用。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "scene": {
+            "type": "string",
+            "enum": ["moon", "aurora", "sakura", "cyber", "sunset"],
+            "description": "moon=月夜(蓝), aurora=极光(青紫), sakura=樱云(粉), cyber=赛博(紫红), sunset=余晖(金橙)"
+          }
+        },
+        "required": ["scene"]
+      }
+    },
+    {
+      "name": "cabin.set_emotion",
+      "description": "设置全息舱里小智形象的表情。当用户要求换表情，或对话情绪明显变化时调用。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "emotion": {
+            "type": "string",
+            "enum": ["neutral", "happy", "sad", "surprised", "thinking", "sleepy"],
+            "description": "neutral=平静, happy=开心, sad=难过, surprised=惊讶, thinking=思考, sleepy=困倦"
+          }
+        },
+        "required": ["emotion"]
+      }
+    },
+    {
+      "name": "cabin.set_brightness",
+      "description": "调节全息投影的亮度（20-100）。用户说太亮、太暗、调暗一点、亮一点时调用。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "value": { "type": "integer", "minimum": 20, "maximum": 100, "description": "目标亮度百分比" }
+        },
+        "required": ["value"]
+      }
+    },
+    {
+      "name": "cabin.music.play",
+      "description": "播放舱内歌单（透明屏悬浮歌词）。不传参数则播放下一首；传 track 或 query 可指定曲目。曲目：0=《玻璃海》(月夜), 1=《星屑电车》(赛博), 2=《凌晨四点的风》(余晖)。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "track": { "type": "integer", "minimum": 0, "maximum": 2, "description": "曲目编号，可选" },
+          "query": { "type": "string", "description": "歌名关键词，可选。例如「玻璃海」" }
+        }
+      }
+    },
+    {
+      "name": "cabin.music.pause",
+      "description": "暂停当前正在播放的舱内音乐（歌词停在当前句）。",
+      "inputSchema": { "type": "object", "properties": {} }
+    },
+    {
+      "name": "cabin.music.resume",
+      "description": "继续播放被暂停的舱内音乐。",
+      "inputSchema": { "type": "object", "properties": {} }
+    },
+    {
+      "name": "cabin.music.next",
+      "description": "切到歌单的下一首。",
+      "inputSchema": { "type": "object", "properties": {} }
+    },
+    {
+      "name": "cabin.music.stop",
+      "description": "停止播放并关闭歌词层，回到待机 HUD。",
+      "inputSchema": { "type": "object", "properties": {} }
+    },
+    {
+      "name": "cabin.set_mode",
+      "description": "切换全息舱模式。sleep=进入休眠（熄歌、变暗、显示 Zzz），idle=唤醒回到待机。对话中提到待机、睡觉、晚安时调用 sleep。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "mode": { "type": "string", "enum": ["idle", "sleep"] }
+        },
+        "required": ["mode"]
+      }
+    },
+    {
+      "name": "cabin.set_voice",
+      "description": "切换小智的语音包（15 款真实神经网络发音人：普通话 7 款 + 方言 8 款）。当用户说换声音、换语音包、换发音人、换女声/男声/童声、换方言/东北话/陕西话/川渝话/四川话/重庆话/粤语/台湾腔，或点名小暖/小澈/小糯/小夜/小燃/小艺/晓北/晓妮/川哥/幺妹/晓曼/云龙/晓臻/云哲时调用。不传参数则列出全部语音包。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "voice": {
+            "type": "string",
+            "enum": ["xiaozhi", "nuan", "che", "nuo", "ye", "ran", "xiaoyi", "xiaobei", "xiaoni", "chuange", "yaomei", "xiaoman", "wanlung", "xiaozhen", "yunjhe"],
+            "description": "语音包。普通话：xiaozhi=小智·元气少年(Yunxi,默认), nuan=小暖·温柔姐姐(Xiaoxiao), che=小澈·磁性男声(Yunyang), nuo=小糯·软萌童声(Yunxia), ye=小夜·深夜电台(Yunjian 慢), ran=小燃·热血少年(Yunjian 快), xiaoyi=小艺·活泼少女(Xiaoyi)。方言：xiaobei=晓北·东北话(liaoning-Xiaobei), xiaoni=晓妮·陕西话(shaanxi-Xiaoni), chuange=川哥·川渝话(Yunjian 川渝台词/椒盐川普), yaomei=幺妹·川渝话(Xiaoyi 川渝台词/椒盐川普; Edge 无成都口音发音人), xiaoman=晓曼·粤语(zh-HK HiuMaan), wanlung=云龙·粤语男声(zh-HK WanLung), xiaozhen=晓臻·台湾腔(zh-TW HsiaoChen), yunjhe=云哲·台湾腔男声(zh-TW YunJhe)"
+          }
+        }
+      }
+    },
+    {
+      "name": "cabin.set_avatar",
+      "description": "切换全息舱里小智的全身 3D 形象（头/躯干/双臂/双腿都会动）。当用户说换形象、换人物、变成猫耳/宇航员/团子，或要换回原版机器人时调用。照片生成的全身 3D 人形只能由用户在界面本地上传。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "avatar": {
+            "type": "string",
+            "enum": ["robot", "cat", "astro", "bun"],
+            "description": "全身 3D 角色：robot=小智·原版机器人(全身机甲), cat=喵酱·猫耳歌姬(猫耳/双马尾/猫尾), astro=星仔·小宇航员(透明头盔/背包), bun=团团·团子精灵(圆团子/叶子)"
+          }
+        },
+        "required": ["avatar"]
+      }
+    },
+    {
+      "name": "cabin.get_status",
+      "description": "读取全息舱当前状态（场景、亮度、当前曲目、表情、语音包、3D 形象），用于回答「现在什么状态」之类的问题。",
+      "inputSchema": { "type": "object", "properties": {} }
+    }
+  ]
+}
