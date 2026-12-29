@@ -22,6 +22,10 @@
          ③ 播放器双音源——真实歌曲走 <audio>（进度 / 暂停 / 结束自动下一首 / 加载失败跳过），
             原创曲目沿用 WebAudio 实时合成；舞台 / 持麦 / 口型 / 音乐滑杆两者通用
          ④ 新口令：「来首流行歌」「放一首 Dirtbag」「打开歌单」；「我喜欢《…》」支持曲库任意曲目并按 id 记忆
+   v2.1：① 本机曲库自动扫描——本地引擎扫描音乐软件的下载目录 / 音乐文件夹（支持自定义目录），
+            歌单里「本机曲库」分类直接点播，不再手动选文件（加密格式 ncm/qmc/mgg 只计数提示）
+         ② 系统伴唱——在网易云 / QQ 音乐等任意软件里放歌，浏览器采集系统声音（getDisplayMedia），
+            全息舱跟外部音乐的节拍、响度、频谱实时律动：口型 / 舞台灯柱 / 荧光棒 / 摇摆
    ============================================================ */
 (() => {
 'use strict';
@@ -524,13 +528,13 @@ const PLAYER = { audio: null, srcFor: -1, errStreak: 0 };
 
 function isAudioTrack() {
   const t = TRACKS[state.trackIdx];
-  return !!t && (t.kind === 'lib' || t.kind === 'local');
+  return !!t && (t.kind === 'lib' || t.kind === 'local' || t.kind === 'disk');
 }
 
 function trackDuration(t) {
   const tr = t || TRACKS[state.trackIdx];
   if (!tr) return 0;
-  if (tr.kind === 'local') {
+  if (tr.kind === 'local' || tr.kind === 'disk') {
     const a = PLAYER.audio;
     if (a && PLAYER.srcFor === state.trackIdx && isFinite(a.duration) && a.duration > 0) return a.duration;
     return tr.dur || 0;
@@ -543,6 +547,7 @@ function trackSubtitle(t) {
   if (!t) return '';
   if (t.kind === 'lib') return (t.artist || '') + ' · ' + (t.tag || '') + (t.license ? ' · ' + t.license : '');
   if (t.kind === 'local') return '我的音乐 · 本机文件';
+  if (t.kind === 'disk') return (t.artist || '本机文件') + ' · ' + (t.lib || '本机曲库');
   return t.tag || '';
 }
 
@@ -588,7 +593,7 @@ function ensureAudio() {
   });
   a.addEventListener('loadedmetadata', () => {
     const t = TRACKS[state.trackIdx];
-    if (t && t.kind === 'local' && isFinite(a.duration)) { t.dur = Math.round(a.duration); refreshPlaylistIfOpen(); }
+    if (t && (t.kind === 'local' || t.kind === 'disk') && isFinite(a.duration)) { t.dur = Math.round(a.duration); refreshPlaylistIfOpen(); }
     updateLyrics(musicNow());
     updateTrackTime();
   });
@@ -611,6 +616,7 @@ function musicNow() {
 function startTrack(idx) {
   const n = TRACKS.length;
   if (!n) return;
+  if (EXT.active) stopExtListen(true);     // v2.1：开始放歌单里的歌时，退出系统伴唱
   state.trackIdx = ((idx % n) + n) % n;
   state.musicActive = true;
   state.musicPaused = false;
@@ -623,7 +629,7 @@ function startTrack(idx) {
   document.body.classList.remove('music-paused');
   if (state.state === 'sleeping') setState('idle');
 
-  if (t.kind === 'lib' || t.kind === 'local') {
+  if (t.kind === 'lib' || t.kind === 'local' || t.kind === 'disk') {
     /* 真实歌曲：停掉合成伴奏，用 <audio> 播 */
     musicHalt();
     const a = ensureAudio();
@@ -660,6 +666,7 @@ function startTrack(idx) {
 }
 
 function stopMusic() {
+  if (EXT.active) stopExtListen(true);     // v2.1：停止放歌同时退出系统伴唱
   state.musicActive = false;
   state.musicPaused = false;
   state.musicTime = 0;
@@ -717,13 +724,15 @@ function updateLyrics(mt) {
   const tr = TRACKS[state.trackIdx];
   if (!tr) return;
   /* 曲库 / 本机歌曲：歌词区显示 歌名 / 歌手 / 分类·许可，填充条当进度用 */
-  if (tr.kind === 'lib' || tr.kind === 'local') {
+  if (tr.kind === 'lib' || tr.kind === 'local' || tr.kind === 'disk') {
     if (state.lyricIdx !== -100) {
       state.lyricIdx = -100;
       lyPrev.textContent = tr.artist || '';
       lyCurBase.textContent = tr.title || '';
       lyCurFill.textContent = tr.title || '';
-      lyNext.textContent = tr.kind === 'local' ? '我的音乐 · 本机文件' : ((tr.tag || '') + (tr.license ? ' · ' + tr.license : ''));
+      lyNext.textContent = tr.kind === 'disk'
+        ? ((tr.lib || '本机曲库') + ' · 本机文件')
+        : (tr.kind === 'local' ? '我的音乐 · 本机文件' : ((tr.tag || '') + (tr.license ? ' · ' + tr.license : '')));
     }
     const dur = trackDuration(tr) || 1;
     lyCurFill.style.setProperty('--p', clamp(now / dur, 0, 1).toFixed(3));
@@ -1195,6 +1204,197 @@ function setMusicVol(v, silent) {
   return val;
 }
 
+/* ---------------- v2.1 系统伴唱：跟随音乐软件 / 任意外部声音 ----------------
+   在网易云音乐、QQ 音乐、网页音乐、B 站等任意软件里放歌，本页通过浏览器「共享系统声音」
+   （getDisplayMedia，仅电脑 Chrome / Edge）拿到音频流，用 AnalyserNode 实时提取：
+     - 响度包络 → 口型开合（amp）
+     - 频谱高中低频占比 → 元音宽 / 圆（wide）
+     - 低频起音检测（底鼓）→ 节拍脉冲（重拍，喂给 A3D.setBeat 的 accent）与节拍时钟
+   外部音乐本身由音乐软件播放，本页不重新出声、也不上传任何声音数据；退出伴唱 / 开始放歌单歌曲即停 */
+const EXT = {
+  active: false, stream: null, src: null, analyser: null, timeBuf: null, freqBuf: null,
+  amp: 0, wide: 0, beatPulse: 0, beatSec: 0, lastT: 0, raf: 0, lastBeat: 0, lowAvg: 0,
+  tempo: 0.85, demo: false, demoNodes: [], label: '系统声音',
+};
+
+function updateExtUI() {
+  if (!EXT.active) return;
+  document.body.classList.add('music-on');
+  trackTitle.textContent = '系统伴唱 · ' + (EXT.demo ? '测试音源' : '跟随外部音乐');
+  trackSub.textContent = EXT.demo ? '合成节拍测试（自检用）· 再点一次「系统伴唱」停止' : '在音乐软件里放歌，全息舱跟着节拍和声音动 · 再点一次「系统伴唱」停止';
+  trackTime.textContent = 'LIVE';
+  if (extBtn) { extBtn.textContent = '停止系统伴唱'; extBtn.classList.add('on'); }
+  if (extChip) extChip.classList.add('on');
+}
+
+/* 歌词区：系统伴唱时显示「系统伴唱」+ 随能量跳动的填充条 */
+function updateExtLyrics() {
+  if (state.lyricIdx !== -200) {
+    state.lyricIdx = -200;
+    lyPrev.textContent = '跟随 · ' + (EXT.demo ? '测试音源' : '外部音乐');
+    lyCurBase.textContent = '系统伴唱';
+    lyCurFill.textContent = '系统伴唱';
+    lyNext.textContent = '在音乐软件里放歌 · 全息舱跟着节拍和声音动';
+  }
+  lyCurFill.style.setProperty('--p', clamp(EXT.amp * 0.86 + EXT.beatPulse * 0.14, 0, 1).toFixed(3));
+}
+
+function extTickLoop() {
+  const step = (ts) => {
+    if (!EXT.active || !EXT.analyser) return;
+    const t = ts * 0.001;
+    const dt = EXT.lastT ? Math.min(0.1, Math.max(0.004, t - EXT.lastT)) : 0.016;
+    EXT.lastT = t;
+    const an = EXT.analyser;
+    an.getByteTimeDomainData(EXT.timeBuf);
+    let sum = 0;
+    for (let i = 0; i < EXT.timeBuf.length; i++) {
+      const x = (EXT.timeBuf[i] - 128) / 128;
+      sum += x * x;
+    }
+    const rms = Math.sqrt(sum / EXT.timeBuf.length);
+    const ampNow = clamp(rms * 4.2, 0, 1);
+    EXT.amp += (ampNow - EXT.amp) * Math.min(1, dt * 18);
+    an.getByteFrequencyData(EXT.freqBuf);
+    const buf = EXT.freqBuf;
+    const binHz = an.context.sampleRate / an.fftSize;
+    let bassSum = 0, bassN = 0, loSum = 0, loN = 0, hiSum = 0, hiN = 0;
+    for (let i = 1; i < buf.length; i++) {
+      const hz = i * binHz;
+      if (hz > 4500) break;
+      const v = buf[i];
+      if (hz < 160) { bassSum += v; bassN += 1; }
+      else if (hz < 900) { loSum += v; loN += 1; }
+      else { hiSum += v; hiN += 1; }
+    }
+    const bassLv = bassN ? bassSum / (bassN * 255) : 0;
+    const loLv = loN ? loSum / (loN * 255) : 0;
+    const hiLv = hiN ? hiSum / (hiN * 255) : 0;
+    /* 元音口型：中高频占比 → 展唇 / 圆唇（与说话口型同一套「高/低频能量差」思路） */
+    const tot = hiLv + loLv;
+    if (tot > 0.03) {
+      const r = (hiLv - loLv) / tot;
+      EXT.wide += (clamp(r * 2.6, -1, 1) - EXT.wide) * Math.min(1, dt * 6);
+    } else {
+      EXT.wide += (0 - EXT.wide) * Math.min(1, dt * 6);
+    }
+    /* 低频起音检测：底鼓 / 重拍 → 节拍脉冲 */
+    EXT.lowAvg += (bassLv - EXT.lowAvg) * Math.min(1, dt * 4.5);
+    if (bassLv > EXT.lowAvg * 1.35 + 0.05 && t - EXT.lastBeat > 0.24 && EXT.amp > 0.06) {
+      if (EXT.lastBeat) {
+        const gap = clamp(t - EXT.lastBeat, 0.32, 1.3);
+        EXT.tempo += (gap - EXT.tempo) * 0.25;
+      }
+      EXT.lastBeat = t;
+      EXT.beatPulse = 1;
+    }
+    EXT.beatPulse = Math.max(0, EXT.beatPulse - dt * 3.2);
+    EXT.beatSec = (EXT.beatSec + dt) % 3600;
+    if (state.state === 'idle') updateExtLyrics();
+    EXT.raf = requestAnimationFrame(step);
+  };
+  cancelAnimationFrame(EXT.raf || 0);
+  EXT.raf = requestAnimationFrame(step);
+}
+
+/* 把一个带音轨的 MediaStream 接到分析器上并进入伴唱态（startExtListen 与自检共用） */
+function attachExtStream(stream, label, opts) {
+  const audioTrack = stream && stream.getAudioTracks ? stream.getAudioTracks()[0] : null;
+  if (!audioTrack) return false;
+  const ctx = getAudioCtx();
+  if (!ctx) { toast('当前浏览器不支持 WebAudio，无法系统伴唱'); return false; }
+  resumeAudioCtx();
+  if (state.musicActive) stopMusic();
+  const src = ctx.createMediaStreamSource(new MediaStream([audioTrack]));
+  const an = ctx.createAnalyser();
+  an.fftSize = 1024;
+  an.smoothingTimeConstant = 0.7;
+  src.connect(an);           // 只分析与显示：不接 destination，外部音乐仍由音乐软件自己出声
+  EXT.stream = stream;
+  EXT.src = src;
+  EXT.analyser = an;
+  EXT.timeBuf = new Uint8Array(an.fftSize);
+  EXT.freqBuf = new Uint8Array(an.frequencyBinCount);
+  EXT.active = true;
+  EXT.demo = !!(opts && opts.demo);
+  EXT.label = label || '系统声音';
+  EXT.amp = 0; EXT.wide = 0; EXT.beatPulse = 0; EXT.beatSec = 0; EXT.lastT = 0; EXT.lastBeat = 0; EXT.lowAvg = 0; EXT.tempo = 0.85;
+  audioTrack.addEventListener('ended', () => { if (EXT.active) stopExtListen(false); });
+  state.lyricIdx = -201;      // 强制刷新歌词区
+  document.body.classList.add('ext-on');
+  if (state.state !== 'idle' && state.state !== 'sleeping') setState('idle');
+  if (state.state === 'sleeping') setState('idle');
+  syncSinging();
+  updateExtUI();
+  updateExtLyrics();
+  extTickLoop();
+  return true;
+}
+
+async function startExtListen() {
+  if (EXT.active) { stopExtListen(false); return true; }
+  const md = navigator.mediaDevices;
+  if (!md || typeof md.getDisplayMedia !== 'function') {
+    toast('当前浏览器不支持系统声音采集：请用电脑版 Chrome / Edge 打开本页');
+    return false;
+  }
+  let stream;
+  try {
+    stream = await md.getDisplayMedia({
+      video: true,
+      audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
+      systemAudio: 'include',
+    });
+  } catch (e) {
+    if (e && e.name === 'NotAllowedError') toast('已取消系统伴唱（需要点分享，并勾选「分享音频 / 系统音频」）');
+    else toast('无法开启系统伴唱：' + ((e && e.message) || e));
+    return false;
+  }
+  if (!stream.getAudioTracks || !stream.getAudioTracks().length) {
+    try { stream.getTracks().forEach((tk) => tk.stop()); } catch (e) { /* ignore */ }
+    toast('这次分享没有带声音：请选「整个屏幕」或某个标签页，并勾选「分享系统音频 / 标签页音频」');
+    return false;
+  }
+  const ok = attachExtStream(stream, '系统声音', {});
+  if (!ok) {
+    try { stream.getTracks().forEach((tk) => tk.stop()); } catch (e) { /* ignore */ }
+    toast('这个音源无法分析（可能被浏览器占用了），换个来源再试');
+  }
+  return ok;
+}
+
+function stopExtListen(silent) {
+  const was = EXT.active || !!EXT.stream;
+  cancelAnimationFrame(EXT.raf || 0);
+  EXT.raf = 0;
+  try { if (EXT.stream) EXT.stream.getTracks().forEach((tk) => { try { tk.stop(); } catch (e) { /* ignore */ } }); } catch (e) { /* ignore */ }
+  (EXT.demoNodes || []).forEach((n) => {
+    try { if (n.stop) n.stop(); } catch (e) { /* ignore */ }
+    try { if (n.disconnect) n.disconnect(); } catch (e) { /* ignore */ }
+  });
+  try { if (EXT.src) EXT.src.disconnect(); } catch (e) { /* ignore */ }
+  try { if (EXT.analyser) EXT.analyser.disconnect(); } catch (e) { /* ignore */ }
+  EXT.stream = null; EXT.src = null; EXT.analyser = null; EXT.timeBuf = null; EXT.freqBuf = null; EXT.demoNodes = [];
+  EXT.active = false; EXT.demo = false; EXT.amp = 0; EXT.wide = 0; EXT.beatPulse = 0; EXT.beatSec = 0; EXT.lastT = 0; EXT.lastBeat = 0; EXT.lowAvg = 0;
+  document.body.classList.remove('ext-on');
+  syncSinging();
+  if (!state.musicActive) {
+    document.body.classList.remove('music-on', 'music-paused');
+    if (state.lyricIdx === -200) state.lyricIdx = -1;
+    trackTitle.textContent = '舱内歌单 · 待播放';
+    trackSub.textContent = '点右下角「歌单」选歌 · 或说「放首歌」';
+    trackTime.textContent = '00:00';
+    lyPrev.textContent = ''; lyCurBase.textContent = ''; lyCurFill.textContent = ''; lyNext.textContent = '';
+  }
+  if (extBtn) { extBtn.textContent = '开启系统伴唱'; extBtn.classList.remove('on'); }
+  if (extChip) extChip.classList.remove('on');
+  if (was && !silent) toast('已退出系统伴唱');
+}
+
+function toggleExtListen() {
+  return startExtListen();
+}
+
 /* ---------------- v2.0 曲名 / 歌手匹配（点歌与「我喜欢…」共用） ---------------- */
 function normText(s) {
   return String(s || '').toLowerCase().replace(/[\s《》「」『』“”"'‘’·•\-_—–/\\()（）\[\]【】,，.。!！?？:：;；~～]/g, '');
@@ -1362,6 +1562,7 @@ const LIB_SCENE_BY_TAG = { '人声流行': 'moon', '合成器流行': 'cyber', '
 const PL_TAG_ORDER = ['人声流行', '合成器流行', '轻快器乐', '放松器乐'];
 const PL_TAG_SYNTH = '原创伴奏';
 const PL_TAG_LOCAL = '我的音乐';
+const PL_TAG_DISK = '本机曲库';            // v2.1：引擎自动扫描到的本机音乐文件夹 / 音乐软件下载目录
 /* tracks.json 的内嵌副本：file:// 直接打开或 fetch 失败时兜底；线上以 tracks/tracks.json 为准 */
 const LIB_EMBEDDED = [
   {"id": "spin-drunk", "file": "tracks/spin-drunk.mp3", "title": "Drunk With You", "artist": "Thespinwires", "tag": "人声流行", "vocal": true, "bpm": 155, "dur": 154, "license": "CC BY 3.0", "licenseUrl": "https://creativecommons.org/licenses/by/3.0/", "source": "ccMixter", "sourceUrl": "https://ccmixter.org/files/Thespinwires/45243", "note": "狂欢的朋克流行，副歌很冲"},
@@ -1397,6 +1598,17 @@ const plCount = $('#plCount');
 const plBtn = $('#plBtn');
 const plBtnCount = $('#plBtnCount');
 const localFile = $('#localFile');
+/* v2.1 本机曲库 / 系统伴唱 相关元素 */
+const diskScanBtn = $('#diskScan');
+const diskAddBtn = $('#diskAdd');
+const diskRootInput = $('#diskRoot');
+const plDiskNote = $('#plDiskNote');
+const extBtn = $('#extBtn');
+const extChip = $('#extChip');
+let DISK_SCAN_JOB = null;
+let DISK_PROBE_RUN = 0;
+const DISK_PROBE_Q = [];
+const DISK_INFO = { loaded: false, lastTry: 0, roots: [], drm: 0, truncated: false, scannedAt: 0, err: '' };
 
 function updatePlBtnCount() {
   if (plBtnCount) plBtnCount.textContent = String(TRACKS.length);
@@ -1405,6 +1617,7 @@ function updatePlBtnCount() {
 function trackKindTag(t) {
   if (t.kind === 'synth') return PL_TAG_SYNTH;
   if (t.kind === 'local') return PL_TAG_LOCAL;
+  if (t.kind === 'disk') return PL_TAG_DISK;
   return t.tag || '其他';
 }
 
@@ -1467,14 +1680,15 @@ function refreshPlaylist() {
   const counts = {};
   TRACKS.forEach((t) => { const k = trackKindTag(t); counts[k] = (counts[k] || 0) + 1; });
   const curFilter = state.plFilter || '全部';
-  /* 「我的音乐」允许为空（清空后仍停留在该分类并显示引导文案）；其它分类没歌了就回退「全部」 */
-  if (curFilter !== '全部' && !counts[curFilter] && curFilter !== PL_TAG_LOCAL) state.plFilter = '全部';
+  /* 「本机曲库 / 我的音乐」允许为空（扫描不到 / 清空后仍停留并显示引导文案）；其它分类没歌了就回退「全部」 */
+  const canBeEmpty = (k) => k === PL_TAG_LOCAL || k === PL_TAG_DISK;
+  if (curFilter !== '全部' && !counts[curFilter] && !canBeEmpty(curFilter)) state.plFilter = '全部';
   if (plChips) {
     plChips.innerHTML = '';
     const defs = [['全部', TRACKS.length]];
     PL_TAG_ORDER.forEach((k) => { if (counts[k]) defs.push([k, counts[k]]); });
-    [PL_TAG_SYNTH, PL_TAG_LOCAL].forEach((k) => {
-      if (counts[k] || (k === PL_TAG_LOCAL && state.plFilter === PL_TAG_LOCAL)) defs.push([k, counts[k] || 0]);
+    [PL_TAG_SYNTH, PL_TAG_DISK, PL_TAG_LOCAL].forEach((k) => {
+      if (counts[k] || (k === state.plFilter && canBeEmpty(k)) || (k === PL_TAG_DISK && state.plFilter === PL_TAG_DISK)) defs.push([k, counts[k] || 0]);
     });
     defs.forEach(([name, n]) => {
       const b = document.createElement('button');
@@ -1493,8 +1707,10 @@ function refreshPlaylist() {
     const empty = document.createElement('div');
     empty.className = 'pl-empty';
     empty.textContent = (state.plFilter === PL_TAG_LOCAL)
-      ? '还没有本机歌曲。点上方「＋ 从本机选歌」，或者把 mp3 直接拖进页面。'
-      : (state.plQuery ? '没搜到匹配的歌曲，换个关键词试试。' : '这里还没有歌。');
+      ? '还没有本机歌曲。点上方「从本机选歌」选几首，或者把 mp3 直接拖进页面。'
+      : (state.plFilter === PL_TAG_DISK
+        ? '还没有扫描到本机歌曲。把歌下载到电脑（音乐软件的下载目录 / 音乐文件夹）后点「扫描本机音乐」；下载目录在别处的话，在下面填文件夹路径加进来。'
+        : (state.plQuery ? '没搜到匹配的歌曲，换个关键词试试。' : '这里还没有歌。'));
     plList.appendChild(empty);
     return;
   }
@@ -1525,7 +1741,11 @@ function refreshPlaylist() {
     const sub = document.createElement('i');
     sub.textContent = t.kind === 'synth'
       ? (t.tag || '原创 · 伴奏')
-      : (t.kind === 'local' ? '我的音乐 · 本机文件' : ((t.artist || '') + ' · ' + (t.tag || '') + (t.license ? ' · ' + t.license : '')));
+      : (t.kind === 'local'
+        ? '我的音乐 · 本机文件'
+        : (t.kind === 'disk'
+          ? ((t.artist || '本机文件') + ' · ' + (t.lib || '本机曲库') + (t.ext ? ' · ' + String(t.ext).toUpperCase() : ''))
+          : ((t.artist || '') + ' · ' + (t.tag || '') + (t.license ? ' · ' + t.license : ''))));
     main.appendChild(b);
     main.appendChild(sub);
     main.addEventListener('click', () => {
@@ -1564,6 +1784,7 @@ function openPlaylist() {
   if (!plModal) return;
   plModal.classList.remove('hidden');
   refreshPlaylist();
+  maybeLoadDisk();          // v2.1：打开歌单时自动向本地引擎要「本机曲库」（引擎没起则只显示提示）
 }
 
 function closePlaylist() {
@@ -1621,6 +1842,177 @@ function removeLocalTrack(i) {
   PLAYER.srcFor = -1;
   updatePlBtnCount();
   refreshPlaylist();
+}
+
+/* ---------------- v2.1 本机曲库：本地引擎自动扫描的歌曲（无需手动选文件） ----------------
+   数据来自 GET http://127.0.0.1:8766/local/library（扫描 ~/Music 与音乐软件下载目录、以及用户添加的文件夹）
+   音频由 GET /local/file?path=... 提供（支持 Range）。只在电脑本机可用；手机 / 线上页面自动降级为提示。 */
+function renderDiskNote() {
+  if (!plDiskNote) return;
+  if (DISK_SCAN_JOB) { plDiskNote.textContent = '正在扫描本机音乐文件夹…'; plDiskNote.classList.remove('err'); return; }
+  if (DISK_INFO.err) { plDiskNote.textContent = DISK_INFO.err; plDiskNote.classList.add('err'); return; }
+  plDiskNote.classList.remove('err');
+  if (!DISK_INFO.loaded) {
+    plDiskNote.textContent = '本机曲库：自动扫描音乐软件的下载目录 / 音乐文件夹（需在电脑上运行语音包引擎）';
+    return;
+  }
+  const total = TRACKS.filter((t) => t.kind === 'disk').length;
+  const roots = (DISK_INFO.roots || []).map((r) => r && r.path).filter(Boolean);
+  const rootTxt = roots.length ? roots.join('；') : '';
+  if (!roots.length) {
+    plDiskNote.textContent = '本机曲库：没有找到音乐文件夹（可在右上方填路径，把音乐软件的下载目录加进来）';
+  } else if (!total) {
+    plDiskNote.textContent = '本机曲库：已扫描 ' + rootTxt + '，里面还没有可播放的歌曲（下载的音乐软件若把歌存在别的目录，可在这里填路径添加）';
+  } else {
+    plDiskNote.textContent = '本机曲库：已扫到 ' + total + ' 首（' + rootTxt + '）'
+      + (DISK_INFO.drm ? '；另有 ' + DISK_INFO.drm + ' 首加密格式（ncm / qmc / mgg 等）无法在网页播放' : '')
+      + (DISK_INFO.truncated ? '；歌曲较多，只列出最近 ' + total + ' 首' : '');
+  }
+}
+
+function pumpDiskProbe() {
+  while (DISK_PROBE_RUN < 2 && DISK_PROBE_Q.length) {
+    const t = DISK_PROBE_Q.shift();
+    if (!t || t.dur) continue;
+    DISK_PROBE_RUN += 1;
+    try {
+      const probe = new Audio();
+      probe.preload = 'metadata';
+      probe.src = t.file;
+      const done = () => {
+        DISK_PROBE_RUN = Math.max(0, DISK_PROBE_RUN - 1);
+        try { probe.removeAttribute('src'); } catch (e) { /* ignore */ }
+        setTimeout(pumpDiskProbe, 0);
+      };
+      probe.addEventListener('loadedmetadata', () => {
+        if (isFinite(probe.duration) && probe.duration > 0) { t.dur = Math.round(probe.duration); refreshPlaylistIfOpen(); }
+        done();
+      }, { once: true });
+      probe.addEventListener('error', done, { once: true });
+    } catch (e) { DISK_PROBE_RUN = Math.max(0, DISK_PROBE_RUN - 1); }
+  }
+}
+function enqueueDiskProbe(list) {
+  (list || []).forEach((t) => { if (t && !t.dur) DISK_PROBE_Q.push(t); });
+  pumpDiskProbe();
+}
+
+/* 用扫描结果刷新 TRACKS 里的「本机曲库」条目（保留正在播放的曲目对象引用，索引重新对齐） */
+function applyDiskLibrary(data) {
+  if (!data || data.ok === false) {
+    DISK_INFO.err = '本机曲库扫描失败：' + ((data && data.error) || '未知错误');
+    renderDiskNote();
+    return false;
+  }
+  const list = Array.isArray(data.tracks) ? data.tracks : [];
+  const cur = TRACKS[state.trackIdx] || null;
+  const oldByPath = new Map();
+  TRACKS.forEach((t) => { if (t.kind === 'disk') oldByPath.set(t.path, t); });
+  for (let i = TRACKS.length - 1; i >= 0; i--) if (TRACKS[i].kind === 'disk') TRACKS.splice(i, 1);
+  const fresh = [];
+  for (const it of list) {
+    if (!it || !it.path || !it.url) continue;
+    let t = oldByPath.get(it.path);
+    if (!t) {
+      t = {
+        kind: 'disk', id: it.id || ('disk-' + it.path.length + '-' + (it.mtime || 0)), file: VOICE_BASE + it.url, path: it.path,
+        title: it.title || it.name || '未命名', artist: it.artist || '', tag: PL_TAG_DISK, lib: it.lib || '本机曲库',
+        ext: it.ext || '', size: it.size || 0, mtime: it.mtime || 0, dur: 0, vocal: true, bpm: 0,
+        license: '本机文件', licenseUrl: '', source: '本机曲库', sourceUrl: '', note: '', scene: 'moon',
+      };
+      fresh.push(t);
+    } else {
+      t.title = it.title || t.title;
+      t.artist = it.artist || t.artist;
+      t.lib = it.lib || t.lib;
+      t.ext = it.ext || t.ext;
+      t.mtime = it.mtime || t.mtime;
+      t.size = it.size || t.size;
+      t.file = VOICE_BASE + it.url;
+    }
+    TRACKS.push(t);
+  }
+  DISK_INFO.loaded = true;
+  DISK_INFO.roots = data.roots || [];
+  DISK_INFO.drm = data.drm || 0;
+  DISK_INFO.truncated = !!data.truncated;
+  DISK_INFO.scannedAt = data.scannedAt || 0;
+  DISK_INFO.lastTry = Date.now();
+  DISK_INFO.err = '';
+  if (cur) {
+    const ni = TRACKS.indexOf(cur);
+    if (ni >= 0) state.trackIdx = ni;
+    else {
+      /* 正在播的磁盘歌曲已经被删掉 / 移出扫描目录 */
+      if (state.musicActive) stopMusic();
+      state.trackIdx = Math.max(0, Math.min(state.trackIdx, TRACKS.length - 1));
+      PLAYER.srcFor = -1;
+    }
+  }
+  if (fresh.length) enqueueDiskProbe(fresh.slice(0, 120));
+  updatePlBtnCount();
+  renderDiskNote();
+  refreshPlaylistIfOpen();
+  return true;
+}
+
+function loadDiskLibrary(force) {
+  if (DISK_SCAN_JOB) return DISK_SCAN_JOB;
+  DISK_INFO.lastTry = Date.now();
+  DISK_INFO.err = '';
+  DISK_SCAN_JOB = (async () => {
+    renderDiskNote();
+    try {
+      const r = await fetch(VOICE_BASE + '/local/library' + (force ? '?refresh=1' : ''), { cache: 'no-store' });
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      const data = await r.json();
+      const ok = applyDiskLibrary(data);
+      if (ok && force) {
+        const n = TRACKS.filter((t) => t.kind === 'disk').length;
+        toast('本机曲库扫描完成：' + n + ' 首' + (data.drm ? '（另有 ' + data.drm + ' 首加密格式无法播放）' : ''));
+      }
+      return ok;
+    } catch (e) {
+      DISK_INFO.err = TTS.status === 'online'
+        ? '本机曲库扫描失败：' + ((e && e.message) || e)
+        : '本机曲库需先在电脑上运行语音包引擎（双击桌面「全息舱-启动语音引擎」），然后重新打开歌单或点「扫描本机音乐」';
+      return false;
+    } finally {
+      DISK_SCAN_JOB = null;
+      renderDiskNote();
+    }
+  })();
+  renderDiskNote();
+  return DISK_SCAN_JOB;
+}
+
+/* 打开歌单时按需扫描（不阻塞 UI；20s 内不重复扫；引擎离线只提示） */
+function maybeLoadDisk(force) {
+  if (DISK_SCAN_JOB) return;
+  if (TTS.status !== 'online') { renderDiskNote(); return; }
+  const wait = force ? 0 : (DISK_INFO.loaded ? 60000 : 15000);
+  if (Date.now() - DISK_INFO.lastTry < wait) return;
+  loadDiskLibrary(!!force);
+}
+
+/* 往本机曲库添加一个文件夹（写给本地引擎，保存在 bridge/local_music.json） */
+async function addDiskRoot(path) {
+  const p = String(path || '').trim();
+  if (!p) { toast('先填一个文件夹的完整路径，例如 D:\\Music'); return false; }
+  try {
+    const r = await fetch(VOICE_BASE + '/local/roots', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ add: p }),
+    });
+    const data = await r.json();
+    if (!r.ok || !data.ok) { toast((data && data.error) || ('添加失败：HTTP ' + r.status)); return false; }
+    applyDiskLibrary(data);
+    const n = TRACKS.filter((t) => t.kind === 'disk').length;
+    toast('已加入文件夹，本机曲库共 ' + n + ' 首');
+    return true;
+  } catch (e) {
+    toast('添加失败：需要电脑上先运行语音包引擎（双击桌面「全息舱-启动语音引擎」）');
+    return false;
+  }
 }
 
 /* ---------------- 工具实现（与 MCP 工具同名） ---------------- */
@@ -2036,6 +2428,8 @@ async function probeTts(silent) {
     TTS.status = status;
     renderVoiceStatus();
     if (!silent && status === 'online' && prev !== 'online') toast('语音包引擎已连接：真实神经网络语音已就绪');
+    if (status === 'online' && prev !== 'online' && plModal && !plModal.classList.contains('hidden')) maybeLoadDisk(true);
+    if (status !== 'online' && prev === 'online') renderDiskNote();
     /* 首次发现引擎没起：告诉用户「播报为什么和试听不一样」+ 怎么恢复（每次打开页面只提醒一次） */
     if (status !== 'online' && !TTS.warnedOffline) {
       TTS.warnedOffline = true;
@@ -2758,6 +3152,18 @@ function mockThink(raw, wasSleeping) {
   }
 
   /* 音乐控制 */
+  if (EXT.active) {
+    if (/系统伴唱|伴唱|退出伴唱|关掉伴唱|停止伴唱|取消伴唱/.test(noSpace)) {
+      stopExtListen(false);
+      return out('好，系统伴唱关掉了。', 'neutral');
+    }
+    if (/下一首|切歌|换一首|换首歌|跳过|换歌|暂停|先停一下|停一下|安静一下|别放了|继续|接着放|恢复播放/.test(noSpace)) {
+      return out('现在开着「系统伴唱」，歌在音乐软件里放呢——切歌、暂停在那边操作就行，我这边一直跟着节拍动～', 'happy');
+    }
+    if (/什么歌|哪首歌|歌名|在放什么|放的什么/.test(noSpace)) {
+      return out('现在开着「系统伴唱」，正跟着外面的音乐律动，歌名得看音乐软件那边啦～', 'happy');
+    }
+  }
   if (/下一首|切歌|换一首|换首歌|跳过|换歌/.test(noSpace)) {
     if (!state.musicActive) {
       return out('现在还没在放歌，先来一首《玻璃海》吧。', 'happy', [
@@ -2779,15 +3185,28 @@ function mockThink(raw, wasSleeping) {
     return out('好的，音乐关掉了。', 'neutral', [{ tool: 'cabin.music.stop', args: {} }]);
   }
   if (/什么歌|哪首歌|歌名|在放什么|放的什么|这首/.test(noSpace)) {
+    if (EXT.active) return out('现在开着「系统伴唱」，正跟着外面的音乐律动，歌名得看音乐软件那边啦～', 'happy');
     if (!state.musicActive) return out('现在没有在放歌哦。说「放首歌」，我给你挑一首。', 'neutral');
     const ct = TRACKS[state.trackIdx];
     return out('现在放的是《' + ct.title + '》——' + (ct.kind === 'synth' ? (ct.tag || '原创伴奏') : trackSubtitle(ct)) + '。', 'happy');
+  }
+  /* 系统伴唱（v2.1）：开麦克风/屏幕采集要用户点一下授权，所以文字口令只做引导 */
+  if (/系统伴唱|跟随系统|伴唱|外部音乐/.test(noSpace)) {
+    openPlaylist();
+    return out('系统伴唱要你点一下授权：点页面上的「系统伴唱」按钮，或者在歌单里点「开启系统伴唱」。之后你在网易云 / QQ 音乐里放歌，全息舱就跟着节拍和声音动啦。', 'happy');
+  }
+  /* 本机曲库（v2.1）：扫描音乐软件的下载目录 */
+  if (/本机曲库|本机音乐|扫描本机|扫描音乐|本机歌曲/.test(noSpace)) {
+    openPlaylist();
+    loadDiskLibrary(true);
+    return out('好，我让本地引擎扫一下你电脑上的音乐文件夹，歌单已经打开，扫到的歌会出现在「本机曲库」里。', 'happy');
   }
   /* 歌单（v2.0）：打开选歌面板 */
   if (/歌单|曲库|选歌|选首歌|挑首歌|打开歌单/.test(noSpace)) {
     openPlaylist();
     const nLib = TRACKS.filter((t) => t.kind === 'lib').length;
-    return out('歌单打开啦：内置 ' + nLib + ' 首 CC 授权流行曲目，加上 3 首原创伴奏。点一首就播，也可以说「来首流行歌」「放一首 Dirtbag」，或者把本机 mp3 拖进页面。', 'happy');
+    const nDisk = TRACKS.filter((t) => t.kind === 'disk').length;
+    return out('歌单打开啦：内置 ' + nLib + ' 首 CC 授权流行曲目、3 首原创伴奏' + (nDisk ? '，本机曲库 ' + nDisk + ' 首' : '，还能自动扫描本机音乐') + '。点一首就播，也可以说「来首流行歌」「放一首 Dirtbag」。', 'happy');
   }
   const byName = findTrackByText(noSpace, true);     // 句子里直接带了曲名 / 歌手名（如「放一首 Dirtbag」）
   if (byName >= 0 || /(放|来|听|播|换|点).*(歌|音乐|曲|玻璃海|星屑|电车|凌晨四点)|^放歌$|^听歌$|点歌|唱一首|唱首|来首|放首|听首/.test(noSpace)) {
@@ -2813,7 +3232,7 @@ function mockThink(raw, wasSleeping) {
         { tool: 'cabin.music.play', args: { track: idx } },
       ]);
     }
-    return out('好呀，为你播放《' + t.title + '》' + (t.kind === 'local' ? '（本机文件）。' : '（' + (t.artist || '曲库') + ' · ' + (t.tag || '') + '）。'), 'happy', [
+    return out('好呀，为你播放《' + t.title + '》' + (t.kind === 'local' ? '（本机文件）。' : (t.kind === 'disk' ? '（本机曲库 · ' + (t.artist || '本机文件') + '）。' : '（' + (t.artist || '曲库') + ' · ' + (t.tag || '') + '）。')), 'happy', [
       { tool: 'cabin.music.play', args: t.id ? { track: idx, trackId: t.id } : { track: idx } },
     ]);
   }
@@ -3131,7 +3550,11 @@ function handleBridgeEvent(ev) {
 let ampCur = 0, ampShown = -1, pulse = 0, animLast = 0;
 let singWide = 0, shapeCur = 0;   // 唱歌元音口型：目标（展唇 + / 圆唇 −）与平滑值
 
-function isSinging() { return state.musicActive && !state.musicPaused && state.state === 'idle'; }
+function isSinging() {
+  if (state.state !== 'idle') return false;
+  if (EXT.active) return true;                 // v2.1 系统伴唱：跟随外部音乐，不需要是本页在放歌
+  return state.musicActive && !state.musicPaused;
+}
 
 let singAmpNow = 0;   // 当前音节重音（传给舞台灯柱，让灯柱跟歌词重音起伏）
 
@@ -3139,6 +3562,13 @@ function syncSinging() {
   const on = isSinging();
   document.body.classList.toggle('singing', on);
   if (A3D) A3D.setSinging(on);
+  if (EXT.active) {
+    /* 系统伴唱：外部音乐由音乐软件播放，这里不启动任何音源，只保证合成伴奏 / audio 静音 */
+    musicHalt();
+    const ea = PLAYER.audio;
+    if (ea && !ea.paused) { try { ea.pause(); } catch (e) { /* ignore */ } }
+    return;
+  }
   const audioMode = isAudioTrack();
   if (on && !audioMode) musicResume(); else musicHalt();   // 合成伴奏只给原创曲目；真实歌曲走 <audio>
   if (audioMode) {
@@ -3162,6 +3592,12 @@ function speechTarget(t) {
     singWide = 0;
     const syl = Math.abs(Math.sin(t * 11.2 + Math.sin(t * 3.3) * 1.7));
     return clamp(0.28 + 0.5 * syl + pulse * 0.4, 0, 1);
+  }
+  if (EXT.active && state.state === 'idle') {
+    // v2.1 系统伴唱：口型 / 元音 / 重拍全部来自外部音乐的分析结果
+    singWide = EXT.wide;
+    singAmpNow = EXT.beatPulse;
+    return clamp(EXT.amp, 0, 1);
   }
   if (isSinging()) {
     // 唱歌：按歌词逐字音节驱动的包络（音节中间张开、字与字之间收唇、句尾换气），
@@ -3205,7 +3641,10 @@ function animTick(ts) {
   }
   if (A3D) {
     A3D.setMouth(ampCur, shapeCur);
-    if (singing) A3D.setBeat(musicNow(), singAmpNow);
+    if (singing) {
+      if (EXT.active) A3D.setBeat(EXT.beatSec, EXT.beatPulse);
+      else A3D.setBeat(musicNow(), singAmpNow);
+    }
   }
 }
 
@@ -3801,6 +4240,8 @@ function bindEvents() {
   quickRow.addEventListener('click', (e) => {
     const chip = e.target.closest('.chip');
     if (!chip || chip.disabled) return;
+    /* v2.1：系统伴唱需要在用户点击手势里调 getDisplayMedia，所以单独走一条直达入口 */
+    if (chip.dataset.act === 'ext') { toggleExtListen(); return; }
     handleUserText(chip.dataset.say || chip.textContent);
   });
 
@@ -3896,6 +4337,30 @@ function bindEvents() {
       if (files.length) addLocalFiles(files);
     });
   }
+  /* v2.1 本机曲库：扫描 / 添加文件夹 / 系统伴唱 */
+  if (diskScanBtn) {
+    diskScanBtn.addEventListener('click', () => {
+      if (TTS.status !== 'online') {
+        toast('先在电脑上运行语音包引擎（双击桌面「全息舱-启动语音引擎」），再点扫描');
+        probeTts(true);
+        return;
+      }
+      loadDiskLibrary(true);
+    });
+  }
+  if (diskAddBtn) {
+    diskAddBtn.addEventListener('click', () => {
+      addDiskRoot(diskRootInput ? diskRootInput.value : '').then((ok) => {
+        if (ok && diskRootInput) diskRootInput.value = '';
+      });
+    });
+  }
+  if (diskRootInput) {
+    diskRootInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') { e.preventDefault(); if (diskAddBtn) diskAddBtn.click(); }
+    });
+  }
+  if (extBtn) extBtn.addEventListener('click', () => toggleExtListen());
   /* 拖拽音频文件进页面 = 加入歌单（只接管音频，照片等其它拖放不拦截） */
   const audioExtRe = /\.(mp3|m4a|wav|ogg|oga|flac|aac|opus)$/i;
   const dragHasAudio = (e) => {
@@ -3996,6 +4461,7 @@ function init() {
   setVoiceVol(PREF.num('voice_vol', 100, 0, 100), true);
   setMusicVol(PREF.num('music_vol', 50, 0, 100), true);
   loadLibrary();          // v2.0：加载内置曲库（线上读 tracks/tracks.json，失败 / file:// 用内嵌副本）
+  renderDiskNote();       // v2.1：本机曲库提示语（扫描在首次打开歌单 / 探测到引擎后按需进行）
   loadMemos();
   if (PREF.get('mode', 'mock') === 'bridge') {
     modeSel.value = 'bridge';
@@ -4027,7 +4493,7 @@ function init() {
     });
   }
 
-  addMsg('ai', flavorReply(localizeReply('嗨，我是小智，现在住进了全息舱里。可以陪你聊天、放歌、切换舱内光影；右侧能换 15 个真实语音包（普通话 7 款 + 东北 / 陕西 / 川渝 / 粤语 / 台湾腔 8 款方言）和全身 3D 形象——点「试听」听听我的声音，或者上传一张照片，我会提取发色衣色，变成会说话、会唱歌、会跳舞的全身 3D 人形。想听歌就点舞台右下角的「歌单」：内置 21 首 CC 授权流行曲目，也能从本机选歌或把 mp3 拖进页面。', state.voice), state.voice, 'happy'), 'happy');
+  addMsg('ai', flavorReply(localizeReply('嗨，我是小智，现在住进了全息舱里。可以陪你聊天、放歌、切换舱内光影；右侧能换 15 个真实语音包（普通话 7 款 + 东北 / 陕西 / 川渝 / 粤语 / 台湾腔 8 款方言）和全身 3D 形象——点「试听」听听我的声音，或者上传一张照片，我会提取发色衣色，变成会说话、会唱歌、会跳舞的全身 3D 人形。想听歌就点舞台右下角的「歌单」：内置 21 首 CC 授权流行曲目，也能自动扫描本机音乐或从本机选歌；想跟着音乐软件里的歌一起动，就点「系统伴唱」。', state.voice), state.voice, 'happy'), 'happy');
 
   window.HoloCabin = {
     state, handleUserText, execTool, setScene, setEmotion, setBrightness, startTrack,
@@ -4041,6 +4507,9 @@ function init() {
     /* v2.0 新增（歌单 / 曲库 / 本机选歌 / 播放器，自检用） */
     TRACKS, PLAYER, loadLibrary, openPlaylist, closePlaylist, refreshPlaylist, addLocalFiles, removeLocalTrack,
     isAudioTrack, trackSubtitle, trackDuration, fmtTime, findTrackByText, pickSongPool, favTrackIndex,
+    /* v2.1 新增（本机曲库 / 系统伴唱，自检用） */
+    EXT, startExtListen, stopExtListen, attachExtStream, loadDiskLibrary, applyDiskLibrary, addDiskRoot, maybeLoadDisk,
+    PL_TAG_DISK, get DISK_INFO() { return DISK_INFO; },
     get LIB_LOADED() { return LIB_LOADED; }, get LIB_FROM_NET() { return LIB_FROM_NET; },
     getMemos: function () { return MEMOS.slice(); },
     get A3D() { return A3D; }, get PV3D() { return PV3D; },

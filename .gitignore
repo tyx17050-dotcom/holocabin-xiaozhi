@@ -6,3 +6,6 @@ __pycache__/
 Thumbs.db
 node_modules/
 .workbuddy/
+
+# 本机曲库扫描目录配置（各机器不同，不进仓库）
+bridge/local_music.json

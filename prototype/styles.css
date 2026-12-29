@@ -998,6 +998,37 @@ body.singing .note.n4{animation-delay:1.95s;}
 a.pl-lic{display:inline-flex;align-items:center;text-decoration:none;height:36px;}
 .send-btn.pl-done{height:36px;}
 
+/* ============ v2.1 本机曲库（自动扫描） + 系统伴唱 ============ */
+.pl-diskbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;}
+.pl-diskbtn{height:36px;padding:0 12px;font-size:12px;flex:0 0 auto;white-space:nowrap;}
+.pl-rootin{
+  flex:1;min-width:140px;height:36px;padding:0 10px;border-radius:9px;
+  border:1px solid rgba(160,190,255,.16);background:rgba(255,255,255,.04);color:var(--ink);
+  font-family:inherit;font-size:12.5px;outline:none;transition:border-color .18s,background .18s;
+}
+.pl-rootin::placeholder{color:rgba(148,163,184,.55);}
+.pl-rootin:focus{border-color:rgba(94,234,212,.5);background:rgba(94,234,212,.06);}
+.pl-disknote{font-size:11px;line-height:1.55;color:var(--muted);word-break:break-all;}
+.pl-disknote.err{color:#fca5a5;}
+.pl-extbar{
+  display:flex;align-items:center;gap:10px;padding:10px 12px;border-radius:12px;
+  border:1px solid rgba(129,140,248,.3);
+  background:linear-gradient(135deg,rgba(129,140,248,.13),rgba(94,234,212,.07));
+}
+.pl-exttxt{flex:1;min-width:0;display:flex;flex-direction:column;gap:3px;}
+.pl-exttxt b{font-size:12.5px;color:#eaf2ff;}
+.pl-exttxt span{font-size:11px;color:var(--muted);line-height:1.55;}
+.pl-extbtn{
+  flex:0 0 auto;height:36px;padding:0 14px;font-size:12.5px;font-weight:600;
+  color:#04121a;background:linear-gradient(135deg,var(--c1),var(--c2));border-color:transparent;
+}
+.pl-extbtn:hover{filter:brightness(1.08);background:linear-gradient(135deg,var(--c1),var(--c2));color:#04121a;}
+.pl-extbtn.on{background:rgba(248,113,113,.18);border-color:rgba(248,113,113,.45);color:#ffe4e6;}
+.pl-extbtn.on:hover{background:rgba(248,113,113,.3);color:#fff;}
+.chip.on{background:rgba(94,234,212,.18);border-color:var(--c1);color:#eafffb;}
+body.ext-on .dock{border-color:rgba(94,234,212,.42);}
+body.ext-on .eq-dot{opacity:1;animation:blink 1.2s ease-in-out infinite;}
+
 /* 把音频文件拖进页面时的提示遮罩（v2.0） */
 body.drag-audio::after{
   content:"松开鼠标，加入歌单并播放";
@@ -1063,4 +1094,10 @@ body.drag-audio::after{
   .pl-body{padding:12px 14px;gap:10px;}
   .pl-modal .modal-head{padding:14px 14px 10px;}
   .pl-modal .modal-foot{padding:10px 14px 12px;}
+  /* v2.1 本机曲库 / 系统伴唱：手机端 44px 触控、输入框 16px */
+  .pl-diskbar{gap:6px;}
+  .pl-diskbtn{min-height:44px;padding:0 12px;flex:1 1 auto;}
+  .pl-rootin{flex:1 1 100%;order:3;height:44px;font-size:16px;}
+  .pl-extbar{flex-direction:column;align-items:stretch;}
+  .pl-extbtn{min-height:44px;justify-content:center;}
 }

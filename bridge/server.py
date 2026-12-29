@@ -13,6 +13,9 @@
                                  POST /tts    合成语音包音频   {"voice":"nuan","text":"...","emotion":"happy"} → audio/mpeg
                                  GET  /tts?voice=nuan&text=...&emotion=happy  同上（GET 便于调试 / 试听）
                                  GET  /health 健康检查（含 tts 是否可用）
+                                 GET  /local/library  本机曲库：扫描音乐软件下载目录 / 音乐文件夹（v2.1）
+                                 GET  /local/file?path=...  播放本机曲库里的音频文件（支持 Range）
+                                 POST /local/roots   添加 / 移除要扫描的音乐文件夹（写 bridge/local_music.json）
 
 启动：
   pip install -r requirements.txt
@@ -27,12 +30,17 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import hashlib
 import json
 import logging
+import mimetypes
+import os
 import re
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Dict, List, Optional, Tuple
+from urllib.parse import parse_qs, quote, urlparse
 
 try:
     import websockets
@@ -400,6 +408,208 @@ def make_ws_handler(hub: Hub, brain: Optional[DemoBrain]):
 
 
 # ---------------------------------------------------------------------------
+# 本机曲库（v2.1）：自动扫描音乐软件的下载目录 / 音乐文件夹，按 Range 播放
+#   - 只读取普通音频（mp3 / m4a / aac / wav / ogg / opus / flac），不碰加密格式
+#   - 加密格式（网易云 .ncm、QQ 音乐 .qmc/.mgg/.mflac、酷狗 .kgm 等）只计数提示
+#   - 仅允许本机回环地址访问 /local/*，不会把本机文件暴露到局域网
+# ---------------------------------------------------------------------------
+LOCAL_AUDIO_EXTS = {".mp3", ".m4a", ".aac", ".wav", ".ogg", ".oga", ".opus", ".flac", ".weba"}
+LOCAL_DRM_EXTS = {
+    ".ncm", ".qmc0", ".qmc2", ".qmc3", ".qmc4", ".qmc6", ".qmc8", ".qmcflac", ".qmcogg",
+    ".mgg", ".mgg1", ".mflac", ".kgm", ".kgma", ".kgc", ".kwm", ".xm", ".tm0", ".tm2", ".tm3", ".tm6", ".aufm",
+}
+LOCAL_MIME = {
+    ".mp3": "audio/mpeg", ".m4a": "audio/mp4", ".aac": "audio/aac", ".wav": "audio/wav",
+    ".ogg": "audio/ogg", ".oga": "audio/ogg", ".opus": "audio/ogg", ".flac": "audio/flac", ".weba": "audio/webm",
+}
+LOCAL_CONFIG = os.path.join(os.path.dirname(os.path.abspath(__file__)), "local_music.json")
+LOCAL_LIBRARY_TTL = 20.0
+LOCAL_MAX_TRACKS = 600
+_LOCAL_CACHE: Dict[str, Any] = {"at": 0.0, "data": None}
+_LOCAL_LOCK = threading.Lock()
+
+
+def _norm_dir(p: str) -> str:
+    return os.path.normcase(os.path.realpath(os.path.abspath(os.path.expanduser(p))))
+
+
+def _load_local_cfg() -> Dict[str, Any]:
+    try:
+        with open(LOCAL_CONFIG, "r", encoding="utf-8") as f:
+            cfg = json.load(f)
+        return cfg if isinstance(cfg, dict) else {}
+    except Exception:
+        return {}
+
+
+def _save_local_cfg(cfg: Dict[str, Any]) -> bool:
+    try:
+        with open(LOCAL_CONFIG, "w", encoding="utf-8") as f:
+            json.dump(cfg, f, ensure_ascii=False, indent=2)
+        return True
+    except Exception as exc:
+        log.warning("save local_music.json failed: %s", exc)
+        return False
+
+
+def _default_local_roots() -> List[str]:
+    """默认扫描：当前用户的音乐文件夹（通常就是音乐软件的默认下载目录），以及几个常见子目录。"""
+    home = os.path.expanduser("~")
+    cands = [
+        os.path.join(home, "Music"),
+        os.path.join(home, "Music", "CloudMusic"),
+        os.path.join(home, "Music", "VipSongsDownload"),
+        os.path.join(home, "Downloads", "Music"),
+        os.path.join(home, "Documents", "Music"),
+    ]
+    out: List[str] = []
+    for p in cands:
+        if not os.path.isdir(p):
+            continue
+        np = _norm_dir(p)
+        if any(np.startswith(_norm_dir(q) + os.sep) for q in out):
+            continue          # 已被上一级目录覆盖，不重复扫描
+        out.append(p)
+    return out
+
+
+def _local_roots() -> List[str]:
+    roots = _default_local_roots()
+    seen = {_norm_dir(p) for p in roots}
+    for p in _load_local_cfg().get("roots") or []:
+        if not isinstance(p, str) or not os.path.isdir(p):
+            continue
+        np = _norm_dir(p)
+        if np in seen:
+            continue
+        seen.add(np)
+        roots.append(p)
+    return roots
+
+
+def _lib_label(path: str, root: str) -> str:
+    s = (path + " " + root).lower()
+    if "cloudmusic" in s or "netease" in s:
+        return "网易云音乐"
+    if "vipsongsdownload" in s or "qqmusic" in s or "music\\qq" in s or "qqmusic" in root.lower():
+        return "QQ音乐"
+    if "kugou" in s:
+        return "酷狗音乐"
+    if "kuwo" in s:
+        return "酷我音乐"
+    if "migu" in s:
+        return "咪咕音乐"
+    return "音乐文件夹"
+
+
+def _title_artist(filename: str) -> Tuple[str, str]:
+    base = os.path.splitext(filename)[0]
+    base = re.sub(r"^\s*\d{1,3}[\s._\-、]+", "", base)
+    m = re.match(r"^(.+?)\s+[-–—]\s+(.+)$", base)
+    if m:
+        return m.group(2).strip() or base, m.group(1).strip()
+    return base, ""
+
+
+def scan_local_library(force: bool = False) -> Dict[str, Any]:
+    with _LOCAL_LOCK:
+        now = time.time()
+        if not force and _LOCAL_CACHE["data"] is not None and now - _LOCAL_CACHE["at"] < LOCAL_LIBRARY_TTL:
+            return _LOCAL_CACHE["data"]
+        roots = _local_roots()
+        tracks: List[Dict[str, Any]] = []
+        root_info: List[Dict[str, Any]] = []
+        seen = set()
+        drm = 0
+        for root in roots:
+            real_root = _norm_dir(root)
+            add = 0
+            for dirpath, dirnames, filenames in os.walk(root):
+                dirnames[:] = [
+                    d for d in dirnames
+                    if not d.startswith(".") and d.lower() not in ("$recycle.bin", "system volume information", "node_modules")
+                ]
+                try:
+                    depth = os.path.relpath(dirpath, root).count(os.sep)
+                except ValueError:
+                    depth = 0
+                if depth >= 5:
+                    dirnames[:] = []
+                for fn in filenames:
+                    ext = os.path.splitext(fn)[1].lower()
+                    if ext in LOCAL_DRM_EXTS:
+                        drm += 1
+                        continue
+                    if ext not in LOCAL_AUDIO_EXTS:
+                        continue
+                    fp = os.path.join(dirpath, fn)
+                    try:
+                        st = os.stat(fp)
+                    except OSError:
+                        continue
+                    if st.st_size < 30 * 1024:      # 跳过提示音 / 音效等碎文件
+                        continue
+                    key = _norm_dir(fp)
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    title, artist = _title_artist(fn)
+                    tracks.append({
+                        "id": "disk-" + hashlib.md5(key.encode("utf-8", "ignore")).hexdigest()[:10],
+                        "path": fp,
+                        "rel": os.path.relpath(fp, root).replace("\\", "/"),
+                        "name": fn,
+                        "title": title or fn,
+                        "artist": artist or _lib_label(fp, root),
+                        "ext": ext[1:],
+                        "size": st.st_size,
+                        "mtime": int(st.st_mtime),
+                        "lib": _lib_label(fp, root),
+                        "root": root,
+                        "url": "/local/file?path=" + quote(fp, safe=""),
+                    })
+                    add += 1
+            root_info.append({"path": root, "label": _lib_label(root, root), "count": add})
+        tracks.sort(key=lambda t: (-t["mtime"], t["title"].lower()))
+        truncated = len(tracks) > LOCAL_MAX_TRACKS
+        if truncated:
+            tracks = tracks[:LOCAL_MAX_TRACKS]
+        data = {
+            "ok": True,
+            "service": "holocabin-bridge",
+            "roots": root_info,
+            "configRoots": list(_load_local_cfg().get("roots") or []),
+            "tracks": tracks,
+            "drm": drm,
+            "truncated": truncated,
+            "scannedAt": int(now),
+        }
+        _LOCAL_CACHE["at"] = now
+        _LOCAL_CACHE["data"] = data
+        return data
+
+
+def local_file_path(raw: str) -> Optional[str]:
+    """只允许播放扫描根目录之内的普通音频文件，防目录穿越 / 任意文件读取。"""
+    if not raw:
+        return None
+    try:
+        p = os.path.realpath(os.path.abspath(raw))
+    except Exception:
+        return None
+    if os.path.splitext(p)[1].lower() not in LOCAL_AUDIO_EXTS:
+        return None
+    if not os.path.isfile(p):
+        return None
+    np = _norm_dir(p)
+    for root in _local_roots():
+        nr = _norm_dir(root)
+        if np == nr or np.startswith(nr + os.sep):
+            return p
+    return None
+
+
+# ---------------------------------------------------------------------------
 # HTTP 入口（给 MCP / 上游服务用）
 # ---------------------------------------------------------------------------
 def make_http_handler(hub: Hub):
@@ -414,6 +624,64 @@ def make_http_handler(hub: Hub):
             self.send_header("Access-Control-Allow-Origin", "*")
             self.end_headers()
             self.wfile.write(body)
+
+        def _is_loopback(self) -> bool:
+            addr = (self.client_address or ("",))[0]
+            return addr in ("127.0.0.1", "::1", "::ffff:127.0.0.1")
+
+        def _serve_local_file(self) -> None:
+            """本地曲库音频：支持 Range（<audio> 拖动进度 / 读时长都需要）。"""
+            raw = (parse_qs(urlparse(self.path).query).get("path") or [""])[0]
+            p = local_file_path(raw)
+            if not p:
+                self._send(404, {"ok": False, "error": "file not found in local library"})
+                return
+            try:
+                size = os.path.getsize(p)
+            except OSError:
+                self._send(404, {"ok": False, "error": "file missing"})
+                return
+            ctype = LOCAL_MIME.get(os.path.splitext(p)[1].lower(), mimetypes.guess_type(p)[0] or "application/octet-stream")
+            start, end, partial = 0, size - 1, False
+            m = re.match(r"bytes=(\d*)-(\d*)$", (self.headers.get("Range") or "").strip())
+            if m and size > 0:
+                a, b = m.group(1), m.group(2)
+                if a == "" and b != "":
+                    start = max(0, size - int(b))
+                    end = size - 1
+                else:
+                    start = int(a) if a else 0
+                    end = int(b) if b else size - 1
+                partial = True
+                if start > end or start >= size:
+                    self.send_response(416)
+                    self.send_header("Content-Range", "bytes */%d" % size)
+                    self.send_header("Access-Control-Allow-Origin", "*")
+                    self.end_headers()
+                    return
+                end = min(end, size - 1)
+            length = max(0, end - start + 1) if size else 0
+            try:
+                self.send_response(206 if partial else 200)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Accept-Ranges", "bytes")
+                self.send_header("Content-Length", str(length))
+                if partial:
+                    self.send_header("Content-Range", "bytes %d-%d/%d" % (start, end, size))
+                self.send_header("Access-Control-Allow-Origin", "*")
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                with open(p, "rb") as fh:
+                    fh.seek(start)
+                    remain = length
+                    while remain > 0:
+                        chunk = fh.read(min(262144, remain))
+                        if not chunk:
+                            break
+                        self.wfile.write(chunk)
+                        remain -= len(chunk)
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                pass          # <audio> 读完元数据就断开是正常现象
 
         def _read_json(self) -> Any:
             length = int(self.headers.get("Content-Length") or 0)
@@ -465,6 +733,24 @@ def make_http_handler(hub: Hub):
             self._send_audio(data)
 
         def do_GET(self) -> None:  # noqa: N802
+            parsed = urlparse(self.path)
+            path = parsed.path
+            if path.startswith("/local/"):
+                if not self._is_loopback():
+                    self._send(403, {"ok": False, "error": "local library is loopback-only"})
+                    return
+                if path == "/local/library":
+                    force = (parse_qs(parsed.query).get("refresh") or [""])[0] in ("1", "true", "yes")
+                    try:
+                        self._send(200, scan_local_library(force))
+                    except Exception as exc:  # 扫描失败也别让服务崩
+                        log.warning("local scan failed: %s", exc)
+                        self._send(500, {"ok": False, "error": "scan failed: %s" % exc})
+                elif path == "/local/file":
+                    self._serve_local_file()
+                else:
+                    self._send(404, {"ok": False, "error": "not found"})
+                return
             if self.path.startswith("/health"):
                 self._send(200, {
                     "ok": True,
@@ -473,9 +759,9 @@ def make_http_handler(hub: Hub):
                     "tts": synth_sync is not None and bool(VOICE_PACKS),
                     "voices": list(VOICE_PACKS),
                     "emotions": list(EMOTION_PROSODY),
+                    "local": True,
                 })
             elif self.path.startswith("/tts"):
-                from urllib.parse import parse_qs, urlparse
                 q = parse_qs(urlparse(self.path).query)
                 self._tts((q.get("voice") or ["xiaozhi"])[0], (q.get("text") or [""])[0], (q.get("emotion") or ["neutral"])[0])
             else:
@@ -486,6 +772,34 @@ def make_http_handler(hub: Hub):
                 payload = self._read_json()
             except Exception as exc:
                 self._send(400, {"ok": False, "error": f"bad json: {exc}"})
+                return
+
+            if self.path.startswith("/local/roots"):
+                if not self._is_loopback():
+                    self._send(403, {"ok": False, "error": "local library is loopback-only"})
+                    return
+                cfg = _load_local_cfg()
+                roots = [r for r in (cfg.get("roots") or []) if isinstance(r, str)]
+                add = payload.get("add")
+                remove = payload.get("remove")
+                if add:
+                    p = str(add).strip().strip('"').strip("'")
+                    expand = os.path.expanduser(os.path.expandvars(p))
+                    if not os.path.isdir(expand):
+                        self._send(400, {"ok": False, "error": "文件夹不存在：" + p})
+                        return
+                    np = _norm_dir(expand)
+                    known = {_norm_dir(r) for r in roots} | {_norm_dir(r) for r in _default_local_roots()}
+                    if np not in known:
+                        roots.append(os.path.abspath(expand))
+                        cfg["roots"] = roots
+                        _save_local_cfg(cfg)
+                elif remove:
+                    nr = _norm_dir(str(remove))
+                    roots = [r for r in roots if _norm_dir(r) != nr]
+                    cfg["roots"] = roots
+                    _save_local_cfg(cfg)
+                self._send(200, scan_local_library(force=True))
                 return
 
             if self.path.startswith("/tool"):
@@ -530,7 +844,7 @@ async def amain(args: argparse.Namespace) -> None:
 
     http_server = ThreadingHTTPServer((args.host, args.http_port), make_http_handler(hub))
     threading.Thread(target=http_server.serve_forever, name="bridge-http", daemon=True).start()
-    log.info("HTTP ready: http://%s:%d  (GET /health, POST /tool, POST /event, POST /tts · 语音包 %s)",
+    log.info("HTTP ready: http://%s:%d  (GET /health, POST /tool, POST /event, POST /tts · 语音包 %s · 本机曲库 on)",
              args.host, args.http_port,
              "on: " + ", ".join(VOICE_PACKS) if (synth_sync is not None and VOICE_PACKS) else "off (pip install edge-tts)")
 

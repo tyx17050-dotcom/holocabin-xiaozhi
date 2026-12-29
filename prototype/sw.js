@@ -1,12 +1,12 @@
 /* ============================================================
-   全息舱 × 小智 · Service Worker（v2.0 PWA）
+   全息舱 × 小智 · Service Worker（v2.1 PWA）
    - 预缓存应用外壳：页面 / 样式 / 脚本 / three.js / 15 个语音样音 / 图标 / 曲库清单 tracks.json
    - 同源 GET：缓存优先 + 后台更新（stale-while-revalidate）
    - 曲库 mp3（/tracks/*.mp3）：首次整首下载后缓存，支持 Range 分段请求（拖动进度条 / 离线播放）
-   - 跨域请求（桥接 http://127.0.0.1:8766 的 /health、/tts）直接放行，不缓存
+   - 跨域请求（桥接 http://127.0.0.1:8766 的 /health、/tts、/local/*）直接放行，不缓存
    - 离线时导航请求回退到缓存的 index.html，可实现「添加到主屏幕」离线打开
    ============================================================ */
-const CACHE = 'holo-cabin-v2.0.0';
+const CACHE = 'holo-cabin-v2.1.0';
 
 const PRECACHE = [
   './',
