@@ -20,6 +20,7 @@
 | `docs/03-协议与代码.md` | **代码怎么联动**：显示事件协议、`cabin.*` MCP 工具、HTTP 接口、小智协议适配、运行与排错 | 写代码 / 接自建服务端时看 |
 | `docs/04-音色与3D形象.md` | **换语音包 & 换全身形象**：15 款神经语音包对照表（普通话 7 + 方言 8）、三层播放降级、`/tts` 接口与样音生成、实机 TTS 映射、**§1.5 参考视频 5 个音色来源与扩方言步骤、§1.6 回复播报与语音包同步（文字 + 声线）、§1.7 播报语气（情绪韵律 / 文字口吻 / 分句气口，v1.6）**；全身 3D 骨架与姿态通道、**放歌舞台与持麦演唱（v1.7）**、**v1.9 离线伴奏合成 / 音量 / 小指令 / 持久化与 PWA（§1.9）**、**v2.0 内置流行曲库 + 本机选歌 + 双音源播放器（§1.10）**、照片→全身人形流程、6 状态动作表、口型包络驱动、降级与验收清单 | 想换声音 / 加方言 / 上传照片 / 改 3D 角色 / 加歌时看 |
 | `bridge/server.py` | 桥接服务：WS(8765) 给渲染端 + HTTP(8766) 收 `/tool` `/event`，新增 `/tts` 实时合成与 `/health` 引擎探测，内置演示大脑 | `python bridge/server.py` |
+| `bridge/start_engine.vbs` / `stop_engine.vbs` | 双击启动 / 停止语音包引擎：隐藏窗口后台运行、自动找带 `websockets`+`edge-tts` 的 Python、已在运行不重复启动；**已设为登录 Windows 后自动启动**（启动文件夹 `HoloCabin-Engine-Autostart.vbs` 登录时静默调用 `start_engine.vbs quiet`） | 双击即可，不必开终端；取消自启删启动文件夹里那个文件 |
 | `bridge/voicepacks.py` / `gen_voices.py` | 15 个语音包定义（Edge 神经发音人 + rate/pitch）；`gen_voices.py` 预生成试听样音到 `prototype/voices/` | `python bridge/gen_voices.py` |
 | `bridge/mcp_stdio.py` | 标准 MCP stdio 工具服务，把 LLM 的 `cabin.*` 调用转给桥接服务 | 配到任意 MCP 宿主里 |
 | `bridge/xiaozhi_adapter.py` | 小智 WebSocket 协议消息 → 显示事件的转换函数 | 自建服务端 hook 用 |
@@ -36,6 +37,8 @@
 # 2. 想要「实时回复也是真实语音包」→ 启动语音包引擎（可选）
 pip install -r bridge/requirements.txt      # websockets + edge-tts（免密钥）
 python bridge/server.py                     # WS 8765 + HTTP 8766（/tool /event /tts /health）
+#    · 不想开终端：直接双击 bridge/start_engine.vbs（后台启动，没有黑窗口）；停止双击 bridge/stop_engine.vbs
+#      已设置为登录 Windows 后自动启动（启动文件夹 HoloCabin-Engine-Autostart.vbs），开机登进来等几秒页面就变「引擎在线」
 #    · 页面加载会自动探测，语音包栏下方显示「语音包引擎在线 · Yunxi 实时合成」
 #    · 原型右上「接入」切到「桥接服务（WebSocket）」，点「连接」可走外部大脑
 #    · 改了试听台词 / rate / pitch 后重生成样音：python bridge/gen_voices.py

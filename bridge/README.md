@@ -13,6 +13,19 @@ python bridge/gen_voices.py               # 重新生成全部 15 个 prototype/
 python bridge/gen_voices.py xiaobei yue   # 只重生成指定 id
 ```
 
+### 双击启动 / 停止 / 开机自启（Windows）
+
+不想每次开终端：
+
+| 脚本 | 作用 |
+|---|---|
+| `bridge/start_engine.vbs` | 双击：**后台启动** `server.py`（隐藏窗口，无黑窗口），等 `127.0.0.1:8766/health` 就绪后弹中文提示；自动挑一个装着 `websockets` + `edge-tts` 的 Python（先扫 WorkBuddy 自带 Python 的 `versions\*`，再试 PATH 里的 `python`）；**已在运行则不会重复启动** |
+| `bridge/stop_engine.vbs` | 双击：停掉本项目的 `server.py` 后台进程（只匹配本项目的 `bridge\server.py`，不影响其他 Python 进程）；页面几秒内自动变回「引擎未启动」 |
+
+- **开机自启**：入口是启动文件夹里的 `HoloCabin-Engine-Autostart.vbs`（`%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\`），登录 Windows 后静默调用 `start_engine.vbs quiet`（不弹窗）。取消自启：删掉启动文件夹里这个文件即可（任务管理器 → 启动应用里也能看到/禁用）；项目目录搬家后，把该文件里指向 `bridge\start_engine.vbs` 的路径改成新位置，或重新放一份。
+- **日志**（均在 `.gitignore` 内，不入库）：`bridge/bridge.log`（引擎输出，追加）、`bridge/launcher.log`（启动器记录：每次检查的 `engineUp`、启动成功/失败）。
+- **改动注意**：两个 `.vbs` 含中文提示，文件编码是 **UTF-16 LE 带 BOM**（wscript 直接识别）；另存成 UTF-8 无 BOM 会导致中文乱码 / 换行被吞、脚本不执行。
+
 - 渲染端：打开 `prototype/index.html` → 右上「接入」选「桥接服务（WebSocket）」→ 默认地址 `ws://localhost:8765/ws` → 点「连接」。
 - HTTP 接口：`GET /health`（含 `tts` / `voices` / `emotions`）、`POST /tool`、`POST /event`、`POST /tts`、`GET /tts`（详见 `docs/03-协议与代码.md` 第 4 节）。
 - 语音语气（v1.6）：`POST /tts {"voice":"nuan","text":"…","emotion":"happy"}` —— `emotion` 取 `neutral / happy / sad / surprised / thinking / sleepy / angry`（缺省 `neutral`），`voicepacks.prosody()` 在语音包基础 rate/pitch 上叠加情绪增量 × 每包表现力系数 `PACK_DYN` 并调 `volume`；neutral 时按文本里的 `！？……～` 自动补一点起伏。缓存键为 `(voice, text, emotion)`。Edge 免费通道不支持 `mstts:express-as` 风格标签，这是韵律级语气（`docs/04` §1.7）。v1.8 起情绪幅度收小（happy +3%/+3Hz/+5%、sleepy −12%/−4%/−14%），语速与样音同档，播报不再「念稿」；样音已按新表重生成（manifest v1.8）。
